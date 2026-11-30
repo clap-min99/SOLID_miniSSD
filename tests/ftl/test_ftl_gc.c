@@ -5,6 +5,7 @@
 #include "ftl.h"
 #include "ftl_alloc.h"
 #include "ftl_map.h"
+#include "gc_ftl_if.h"
 #include "gc.h"
 #include "mock_nand.h"
 

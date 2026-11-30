@@ -28,7 +28,7 @@ HIL (도재우)          GC (이규현)
 | 파일 | 누가 include | 내용 |
 | --- | --- | --- |
 | `ftl.h` / `ftl.c` | **HIL** | `ftl_init`, `ftl_write`, `ftl_read`. GC 실행 시점 판단, GC Page 이동(`ftl_gc_move_one`), Correctable ECC 처리 |
-| `ftl_gc.h` | **GC** | Block 상태 타입과 GC가 부르는 함수 6개. GC는 이 헤더만 include |
+| `ftl_gc.h` | **GC** | Block 상태 타입, `ftl_get_block_info`, `ftl_get_free_block_count`. 나머지 4개(reserve·unreserve·move_one·reclaim) 선언은 `firmware/gc/gc_ftl_if.h` |
 | `ftl_alloc.h` / `ftl_alloc.c` | FTL 내부 | Block 상태표, 빈 Page 할당, valid/invalid 표시, reserve/reclaim(Erase), NAND 오류 → 공통 코드 변환 |
 | `ftl_map.h` / `ftl_map.c` | FTL 내부 | L2P 표 (8,192칸 × 2B = 16KiB). 이 파일만 표를 직접 만진다 |
 | `address_mapper.h` / `.c` | FTL 내부 (GC는 상수만) | PPN ↔ `{chip, block, page}` 변환, 관리 영역 상수 |
@@ -62,7 +62,7 @@ e = ftl_read(lpn, buf);
 - 초기화 전 호출은 `ERR_FTL_NOT_READY`, `buf == NULL`은 `ERR_FTL_INVALID_ARG`.
 - 코드 전체 의미와 Host까지 가는지 여부: `docs/ftl-agreement.md` 4-2.
 
-### 2-2. GC에서 (ftl_gc.h)
+### 2-2. GC에서 (ftl_gc.h + gc_ftl_if.h)
 
 GC는 PPN·LPN·`nand.h`를 직접 쓰지 않고 아래 함수만 부릅니다.
 

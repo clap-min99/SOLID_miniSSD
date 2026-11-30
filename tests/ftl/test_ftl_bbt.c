@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include "ftl_alloc.h"
 #include "ftl_bbt.h"
+#include "gc_ftl_if.h"
 #include "mock_nand.h"
 
 static ftl_block_info_t info(uint16_t block)

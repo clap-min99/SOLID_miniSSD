@@ -1,5 +1,6 @@
 #include "ftl_alloc.h"
 #include "ftl_bbt.h"
+#include "gc_ftl_if.h"
 
 #define BLOCKS_MAX (NAND_MAX_CHIPS * FTL_ACTIVE_BLOCKS_PER_CHIP)  /* 192 */
 
