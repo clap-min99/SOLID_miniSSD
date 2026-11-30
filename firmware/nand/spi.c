@@ -1,5 +1,5 @@
 #include "spi.h"
-#include "stm32f411_regs.h"
+#include "stm32f429_regs.h"
 
 static int wait_flag(uint32_t mask, int set)
 {
@@ -15,18 +15,16 @@ static int wait_flag(uint32_t mask, int set)
 void spi_init(void)
 {
     // 1. GPIO, SPI 클록 활성화
-    RCC_AHB1ENR |= 1u << 0;
+    RCC_AHB1ENR |= (1u << 0) | (1u << 1);
     RCC_APB2ENR |= 1u << 12;
     (void)RCC_AHB1ENR;
     (void)RCC_APB2ENR;
 
-    // 2. PA5~PA7을 주변장치 기능(AF) 모드로 설정
-    // GPIO port mode register
-    GPIOA_MODER = (GPIOA_MODER & ~(0x3Fu << 10)) | (0x2Au << 10); // PA5~PA7 10: Alternate Function
-
-    // 3. PA5~PA7의 주변장치 기능을 AF5로 선택
-    // GPIO alternate function low regsiter
-    GPIOA_AFRL = (GPIOA_AFRL & ~(0xFFFu << 20)) | (0x555u << 20); // PA5~PA7 AF5 (SCK, MISO, MOSI)
+    // 2. SPI1 AF5: PA5 SCK, PA6 MISO, PB5 MOSI. PA7 belongs to Ethernet RMII.
+    GPIOA_MODER = (GPIOA_MODER & ~(0xFu << 10)) | (0xAu << 10);
+    GPIOA_AFRL = (GPIOA_AFRL & ~(0xFFu << 20)) | (0x55u << 20);
+    GPIOB_MODER = (GPIOB_MODER & ~(3u << 10)) | (2u << 10);
+    GPIOB_AFRL = (GPIOB_AFRL & ~(0xFu << 20)) | (5u << 20);
 
     // 4. SPI1 리셋 후 해제하여 초기 상태 확보
     // RCC APB2 peripheral reset register

@@ -1,24 +1,22 @@
 #include "nand_internal.h"
 #include "spi.h"
-#include "stm32f411_regs.h"
+#include "stm32f429_regs.h"
 
 enum
 {
-    GPIO_PORT_A,
-    GPIO_PORT_B,
-    GPIO_PORT_C,
+    GPIO_PORT_E = 4,
 };
 
-// Nucleo-F411RE header wiring
+// NUCLEO-F429ZI CN10: use the same chip indices for one to eight NANDs.
 static const nand_cs_t chip_selects[] = {
-    {GPIO_PORT_B, 6},  // Chip 0, D10
-    {GPIO_PORT_C, 7},  // Chip 1, D9
-    {GPIO_PORT_A, 9},  // Chip 2, D8
-    {GPIO_PORT_A, 8},  // Chip 3, D7
-    {GPIO_PORT_B, 10}, // Chip 4, D6
-    {GPIO_PORT_B, 4},  // Chip 5, D5
-    {GPIO_PORT_B, 5},  // Chip 6, D4
-    {GPIO_PORT_A, 10}, // Chip 7, D2
+    {GPIO_PORT_E, 7},  // Chip 0: CN10-20 / D41
+    {GPIO_PORT_E, 8},  // Chip 1: CN10-18 / D42
+    {GPIO_PORT_E, 9},  // Chip 2: CN10-4  / D6
+    {GPIO_PORT_E, 10}, // Chip 3: CN10-24 / D40
+    {GPIO_PORT_E, 11}, // Chip 4: CN10-6  / D5
+    {GPIO_PORT_E, 12}, // Chip 5: CN10-26 / D39
+    {GPIO_PORT_E, 13}, // Chip 6: CN10-10 / D3
+    {GPIO_PORT_E, 14}, // Chip 7: CN10-28 / D38
 };
 
 // NAND 칩 개수와 CS 핀 테이블의 항목 수가 같은지 검사
