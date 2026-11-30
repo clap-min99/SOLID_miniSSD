@@ -1,17 +1,13 @@
 /*
- * test_ftl_mock.c - 진짜 FTL + Mock NAND 통합 시뮬레이션
+ * test_ftl_mock.c - 진짜 FTL + 진짜 GC + Mock NAND 통합 시뮬레이션
  *
- * 목적
- *   1) 진짜 FTL(ftl.c, ftl_alloc.c, ftl_map.c, address_mapper.c)이 NAND 규칙을 어기지 않는지
- *      (Mock NAND 위반 카운터 = 0)
- *   2) 무작위 덮어쓰기 후에도 모든 LPN이 마지막에 쓴 데이터를 돌려주는지
- *   3) FTL Block 표(valid/invalid/state)가 실제 매핑·Mock NAND 상태와 맞는지
- *   4) GC Victim 선택이 진짜 FTL 표에서도 Greedy 규칙대로 동작하는지
- *   5) WAF 계산 틀 (Host 쓰기 수 vs NAND Program 수)
+ *   1) NAND 규칙 위반이 0 인지 (Mock NAND 위반 카운터)
+ *   2) GC 가 돌아가는 중에도 모든 LPN 이 마지막에 쓴 데이터를 돌려주는지
+ *   3) FTL Block 표가 실제 매핑·Mock NAND 상태와 맞는지
+ *   4) GC Victim 선택이 진짜 FTL 표에서 Greedy 규칙대로인지
+ *   5) WAF 와 쓰기 1번이 가장 오래 걸릴 때의 NAND 작업 수
  *
- * FTL-07(ftl_reserve_victim 등) 전이라 GC 회수(gc_collect)는 아직 붙이지 않는다.
- * GC 없이 무작위 덮어쓰기를 하면 언젠가 ERR_FTL_NO_SPACE 가 난다 → 그 지점을 기록.
- * FTL-07 이 들어오면 아래 TEMP 스텁 4개를 지우고 NO_SPACE 대신 gc_collect 를 부르면 된다.
+ * GC 는 ftl_write 안에서 Free <= 2 일 때 자동으로 돈다 (FTL-07).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,14 +18,6 @@
 #include "address_mapper.h"
 #include "gc.h"
 #include "mock_nand.h"
-
-/* ================================================================ TEMP: FTL-07 스텁
- * gc.c 를 링크하려면 필요. 이 테스트는 gc_select_victim(조회만)만 쓰므로 불리면 안 된다. */
-static int stub_calls;
-solid_err_t ftl_reserve_victim(uint8_t c, uint16_t b)   { (void)c; (void)b; stub_calls++; return ERR_FTL_NOT_SUPPORTED; }
-solid_err_t ftl_unreserve_victim(uint8_t c, uint16_t b) { (void)c; (void)b; stub_calls++; return ERR_FTL_NOT_SUPPORTED; }
-solid_err_t ftl_gc_move_one(uint8_t c, uint16_t b, bool *m) { (void)c; (void)b; (void)m; stub_calls++; return ERR_FTL_NOT_SUPPORTED; }
-solid_err_t ftl_reclaim_block(uint8_t c, uint16_t b)    { (void)c; (void)b; stub_calls++; return ERR_FTL_NOT_SUPPORTED; }
 
 /* ================================================================ 작은 테스트 틀 */
 static int checks, fails;
@@ -95,7 +83,7 @@ static uint32_t verify_all(void)
  *  - OPEN Block 은 최대 1개 */
 static void check_table(uint8_t chips, const char *tag)
 {
-    uint32_t valid_sum = 0, mapped = 0, free_n = 0, open_n = 0, wp_mismatch = 0, sum_mismatch = 0;
+    uint32_t valid_sum = 0, mapped = 0, free_n = 0, open_n = 0, reserved_n = 0, wp_mismatch = 0, sum_mismatch = 0;
     for (uint8_t c = 0; c < chips; c++) {
         for (uint16_t b = FTL_FIRST_BLOCK; b < FTL_FIRST_BLOCK + FTL_ACTIVE_BLOCKS_PER_CHIP; b++) {
             ftl_block_info_t bi;
@@ -105,6 +93,7 @@ static void check_table(uint8_t chips, const char *tag)
             valid_sum += bi.valid_pages;
             if (bi.state == FTL_BLK_FREE) free_n++;
             if (bi.state == FTL_BLK_OPEN) open_n++;
+            if (bi.state == FTL_BLK_RESERVED) reserved_n++;
         }
     }
     for (uint16_t lpn = 0; lpn < LPN_N; lpn++) mapped += version[lpn] != 0;
@@ -114,6 +103,7 @@ static void check_table(uint8_t chips, const char *tag)
     CHECK(free_n == ftl_get_free_block_count(), "[%s] FREE %u != free_count %u", tag, (unsigned)free_n,
           (unsigned)ftl_get_free_block_count());
     CHECK(open_n <= 1, "[%s] OPEN Block %u개", tag, (unsigned)open_n);
+    CHECK(reserved_n == 0, "[%s] RESERVED 가 %u개 남음", tag, (unsigned)reserved_n);
 }
 
 /* 진짜 FTL 표에서 Greedy 정답을 직접 찾아 gc_select_victim 과 비교 */
@@ -158,7 +148,6 @@ static void setup(uint8_t chips, uint32_t seed)
     host_writes = 0;
     next_ver = 0;
     rng = seed ? seed : 1;
-    stub_calls = 0;
 }
 
 static void start_stats(void)
@@ -193,55 +182,86 @@ static void test_sequential_fill(void)
            (unsigned)st.program_ok, (double)st.program_ok / host_writes, st.sim_time_us / 1e6);
 }
 
-/* 2. 작업 영역(hot)만 무작위 덮어쓰기 → GC 없이 NO_SPACE 까지.
- *    중간중간 표·Victim·데이터 확인. NO_SPACE 이후에도 기존 데이터는 그대로여야 한다. */
-static void test_random_overwrite_until_full(uint16_t hot_lpns, uint32_t seed)
+/* Host 쓰기 1번 동안의 NAND 작업 수 (가장 오래 걸린 것 기록) */
+typedef struct { uint32_t reads, programs, erases; } cost_t;
+
+static cost_t stats_now(void)
 {
-    printf("[2] 무작위 덮어쓰기 (LPN 0~%u, seed %u) → GC 없이 공간 부족까지\n", hot_lpns - 1, (unsigned)seed);
+    mock_nand_stats_t st;
+    mock_nand_get_stats(&st);
+    return (cost_t){ st.read_calls, st.program_calls, st.erase_calls };
+}
+
+/* 데이터 전송까지 넣은 추정 시간. MOCK_T_READ_US(78us)는 배열→칩 버퍼 시간뿐이라 (11-18 실측)
+ * 2KiB 를 SPI 로 꺼내는 시간을 따로 더한다: 11-18 실측 쓰기 전송 약 5240us (SPI 3.1MHz). Erase 3000us 는 임시값 */
+#define XFER_2K_US 5240U
+static double est_ms(cost_t c)
+{
+    return (c.reads * (double)(MOCK_T_READ_US + XFER_2K_US) + c.programs * (double)MOCK_T_PROGRAM_US +
+            c.erases * (double)MOCK_T_ERASE_US) / 1000.0;
+}
+
+/* 2. LPN 0~range-1 을 한 번씩 채운 뒤 무작위로 writes 번 덮어쓴다 (GC 자동).
+ *    WAF = 덮어쓰기 구간의 NAND Program 수 / Host 쓰기 수 */
+static void test_waf(uint16_t range, uint32_t writes, uint32_t seed)
+{
     setup(8, seed);
     CHECK(ftl_init(8) == SOLID_OK, "ftl_init");
+    for (uint16_t lpn = 0; lpn < range; lpn++) CHECK(host_write(lpn) == SOLID_OK, "채우기 LPN %u", lpn);
+
+    gc_stats_t g0, g1;
+    gc_get_stats(&g0);
     start_stats();
-    solid_err_t last = SOLID_OK;
-    uint32_t n = 0;
-    for (;;) {
-        uint16_t lpn = (uint16_t)(rnd() % hot_lpns);
-        last = host_write(lpn);
-        if (last != SOLID_OK) break;
-        if (++n % 2000 == 0) {
-            char tag[32];
-            snprintf(tag, sizeof tag, "rand@%u", (unsigned)n);
+    uint32_t h0 = host_writes, err = 0, max_collect = 0;
+    uint16_t min_free = 0xFFFF;
+    cost_t worst = {0};
+    for (uint32_t n = 1; n <= writes; n++) {
+        cost_t a = stats_now();
+        gc_stats_t ga, gb;
+        gc_get_stats(&ga);
+        err += host_write((uint16_t)(rnd() % range)) != SOLID_OK;
+        gc_get_stats(&gb);
+        cost_t b = stats_now();
+        cost_t d = { b.reads - a.reads, b.programs - a.programs, b.erases - a.erases };
+        if (est_ms(d) > est_ms(worst)) worst = d;
+        if (gb.collect_calls - ga.collect_calls > max_collect) max_collect = gb.collect_calls - ga.collect_calls;
+        if (ftl_get_free_block_count() < min_free) min_free = ftl_get_free_block_count();
+        if (n % 10000 == 0 || n == writes) {
+            char tag[40];
+            snprintf(tag, sizeof tag, "waf%u@%u", range, (unsigned)n);
+            CHECK(verify_all() == 0, "[%s] 읽기 불일치", tag);
             check_table(8, tag);
             check_victim(8, tag);
         }
     }
-    CHECK(last == ERR_FTL_NO_SPACE, "멈춘 이유 0x%02X (NO_SPACE 기대)", (unsigned)last);
-
-    /* Host 는 Free ≥ 2 일 때만 새 Block → 마지막 1개는 GC 전용으로 남아 있어야 한다 */
-    CHECK(ftl_get_free_block_count() == 1, "남은 FREE %u (GC 예비 1 기대)", (unsigned)ftl_get_free_block_count());
-    CHECK(host_writes == 191u * NAND_PAGES_PER_BLOCK, "Host 쓰기 %u (191×64 기대)", (unsigned)host_writes);
-    CHECK(verify_all() == 0, "공간 부족 후 읽기 불일치");
-    check_table(8, "full");
-    check_victim(8, "full");
-
-    /* 실패한 쓰기는 기존 데이터를 건드리지 않아야 한다 */
-    uint16_t lpn = 0;
-    uint32_t before = version[lpn];
-    CHECK(host_write(lpn) == ERR_FTL_NO_SPACE, "꽉 찬 뒤 쓰기");
-    CHECK(version[lpn] == before && verify_all() == 0, "실패한 쓰기가 데이터를 바꿈");
-
+    gc_get_stats(&g1);
     mock_nand_stats_t st;
     mock_nand_get_stats(&st);
+    uint32_t host = host_writes - h0, moved = g1.pages_moved - g0.pages_moved;
+    CHECK(err == 0, "쓰기 실패 %u", (unsigned)err);
+    CHECK(host == writes, "Host 쓰기 %u", (unsigned)host);
+    CHECK(st.program_ok == host + moved, "NAND Program %u != Host %u + GC 이동 %u", (unsigned)st.program_ok,
+          (unsigned)host, (unsigned)moved);
+    CHECK(st.erase_ok == g1.blocks_reclaimed - g0.blocks_reclaimed, "Erase %u != 회수 %u", (unsigned)st.erase_ok,
+          (unsigned)(g1.blocks_reclaimed - g0.blocks_reclaimed));
+    CHECK(g1.blocks_reclaimed > g0.blocks_reclaimed, "GC 가 한 번도 회수하지 않음");
+    CHECK(g1.move_fail == 0 && g1.erase_fail == 0, "주입하지 않은 GC 실패");
+    CHECK(min_free >= 1, "GC 예비 Block 까지 바닥남 (min FREE %u)", min_free);
     CHECK(mock_nand_violations() == 0, "NAND 규칙 위반 %u", (unsigned)mock_nand_violations());
-    CHECK(stub_calls == 0, "FTL-07 스텁이 불림");
 
-    /* 지금 GC 를 돌린다면: 회수 이득이 가장 큰 Block */
-    gc_victim_t v;
-    if (gc_select_victim(&v) == SOLID_OK) {
-        printf("    Host %u 쓰기 후 공간 부족. 지금 Victim = chip %u block %u (valid %u / invalid %u)\n",
-               (unsigned)host_writes, v.chip, v.block, v.valid_pages, v.invalid_pages);
-    }
-    printf("    NAND Program %u, 위반 %u, 모의 시간 %.1f s\n", (unsigned)st.program_ok,
-           (unsigned)mock_nand_violations(), st.sim_time_us / 1e6);
+    uint32_t emin = UINT32_MAX, emax = 0;
+    for (uint8_t c = 0; c < 8; c++)
+        for (uint16_t b = FTL_FIRST_BLOCK; b < FTL_FIRST_BLOCK + FTL_ACTIVE_BLOCKS_PER_CHIP; b++) {
+            ftl_block_info_t bi;
+            ftl_get_block_info(c, b, &bi);
+            if (bi.erase_count < emin) emin = bi.erase_count;
+            if (bi.erase_count > emax) emax = bi.erase_count;
+        }
+    printf("    LPN %4u개 seed %-2u: WAF %.3f | 회수 %u Block, 이동 %u Page | Erase 횟수 %u~%u | min FREE %u\n",
+           range, (unsigned)seed, (double)st.program_ok / host, (unsigned)(g1.blocks_reclaimed - g0.blocks_reclaimed),
+           (unsigned)moved, (unsigned)emin, (unsigned)emax, min_free);
+    printf("        쓰기 1번 최악: GC %u회, 읽기 %u / 쓰기 %u / 지우기 %u → 추정 %.0f ms\n", (unsigned)max_collect,
+           (unsigned)worst.reads, (unsigned)worst.programs, (unsigned)worst.erases, est_ms(worst));
 }
 
 /* 3. Program 실패 주입 → FTL 이 다음 Page 로 1번 재시도. 두 번 연속이면 실패 + 기존 데이터 유지 */
@@ -312,30 +332,83 @@ static void test_bad_block_and_two_chips(void)
     CHECK(ftl_get_block_info(2, 0, &bi) == ERR_FTL_RANGE, "연결 안 된 칩은 RANGE");
 
     start_stats();
-    solid_err_t e = SOLID_OK;
-    while ((e = host_write((uint16_t)(rnd() % 1000))) == SOLID_OK) {}
-    CHECK(e == ERR_FTL_NO_SPACE, "멈춘 이유 0x%02X", (unsigned)e);
-    CHECK(host_writes == 45u * NAND_PAGES_PER_BLOCK, "Host 쓰기 %u (45×64 기대)", (unsigned)host_writes);
+    uint32_t err = 0;
+    for (uint32_t n = 0; n < 20000; n++) err += host_write((uint16_t)(rnd() % 1000)) != SOLID_OK;
+    CHECK(err == 0, "쓰기 실패 %u", (unsigned)err);
+    gc_stats_t g;
+    gc_get_stats(&g);
+    CHECK(g.blocks_reclaimed > 0, "GC 회수 없음");
     CHECK(verify_all() == 0, "읽기 불일치");
     check_table(2, "2chip");
     CHECK(mock_nand_violations() == 0, "NAND 규칙 위반 %u (Bad Block 접근 포함)", (unsigned)mock_nand_violations());
 }
 
+/* 6. 서로 다른 LPN 으로 꽉 채움 (칩 2개 = 48 Block = 3,072 Page < 논리 8,192).
+ *    무효 Page 가 없으니 GC 가 회수할 것이 없어 NO_SPACE, 이미 쓴 데이터는 유지.
+ *    같은 LPN 을 덮어써도 (공간이 없으므로) 데이터가 바뀌면 안 된다 */
+static void test_full(void)
+{
+    printf("[6] 유효 데이터로 꽉 채우기 (칩 2개)\n");
+    setup(2, 6);
+    CHECK(ftl_init(2) == SOLID_OK, "ftl_init");
+    solid_err_t e = SOLID_OK;
+    uint16_t lpn = 0;
+    while (lpn < LPN_N && (e = host_write(lpn)) == SOLID_OK) lpn++;
+    CHECK(e == ERR_FTL_NO_SPACE, "멈춘 이유 0x%02X", (unsigned)e);
+    CHECK(lpn == 47u * NAND_PAGES_PER_BLOCK, "들어간 LPN %u (47x64 기대)", lpn);
+    CHECK(ftl_get_free_block_count() == 1, "GC 예비 1 기대, FREE %u", ftl_get_free_block_count());
+    CHECK(host_write(0) == ERR_FTL_NO_SPACE, "꽉 찬 뒤 덮어쓰기");
+    CHECK(verify_all() == 0, "실패한 쓰기가 데이터를 바꿈");
+    check_table(2, "full");
+    CHECK(mock_nand_violations() == 0, "NAND 규칙 위반 %u", (unsigned)mock_nand_violations());
+}
+
+/* 7. GC 가 도는 중에 Program / Erase / 원본 읽기 실패를 계속 섞는다.
+ *    쓰기 실패는 허용되지만, 성공한 쓰기의 데이터는 하나도 잃으면 안 된다 */
+static void test_fault_storm(uint32_t seed)
+{
+    setup(2, seed);
+    CHECK(ftl_init(2) == SOLID_OK, "ftl_init");
+    for (uint16_t lpn = 0; lpn < 1500; lpn++) host_write(lpn);
+    uint32_t err = 0, unexpected = 0;
+    for (uint32_t n = 1; n <= 20000; n++) {
+        if (n % 97 == 0)  mock_nand_inject(MOCK_OP_PROGRAM, MOCK_ANY_CHIP, MOCK_ANY_BLOCK, NAND_ERR_PROGRAM_FAIL, 1);
+        if (n % 4001 == 0) mock_nand_inject(MOCK_OP_ERASE, MOCK_ANY_CHIP, MOCK_ANY_BLOCK, NAND_ERR_ERASE_FAIL, 1);
+        if (n % 1501 == 0) mock_nand_inject(MOCK_OP_READ, MOCK_ANY_CHIP, MOCK_ANY_BLOCK, NAND_ERR_ECC_UNCORRECTABLE, 1);
+        solid_err_t e = host_write((uint16_t)(rnd() % 1500));
+        if (e != SOLID_OK) {
+            err++;
+            if (e != ERR_FTL_NO_SPACE && e != ERR_NAND_PROGRAM_FAIL) unexpected++;
+        }
+        if (n % 5000 == 0) {
+            mock_nand_clear_injections();
+            CHECK(verify_all() == 0, "[storm@%u] 데이터 손실", (unsigned)n);
+            check_table(2, "storm");
+        }
+    }
+    gc_stats_t g;
+    gc_get_stats(&g);
+    CHECK(unexpected == 0, "예상 밖 오류 %u", (unsigned)unexpected);
+    CHECK(g.move_fail > 0 && g.erase_fail > 0, "GC 실패 경로가 실행되지 않음 (move %u erase %u)",
+          (unsigned)g.move_fail, (unsigned)g.erase_fail);
+    CHECK(mock_nand_violations() == 0, "NAND 규칙 위반 %u", (unsigned)mock_nand_violations());
+    printf("    seed %-2u: 쓰기 실패 %u / 20000, GC 이동 실패 %u, Erase 실패 %u, 회수 %u\n", (unsigned)seed, (unsigned)err,
+           (unsigned)g.move_fail, (unsigned)g.erase_fail, (unsigned)g.blocks_reclaimed);
+}
+
 int main(void)
 {
-    gc_config_t gcfg = gc_default_config();
-    gcfg.chip_count = 8;
-    gc_init(&gcfg);
-
+    const uint16_t ranges[] = { 1024, 4096, 6144, 8192 };
     test_sequential_fill();
-    test_random_overwrite_until_full(1024, 7);
-    test_random_overwrite_until_full(8192, 11);
+    printf("[2] 무작위 덮어쓰기 10만 번 + GC → WAF\n");
+    for (size_t i = 0; i < sizeof ranges / sizeof ranges[0]; i++)
+        for (uint32_t seed = 7; seed <= 9; seed++) test_waf(ranges[i], 100000, seed);
     test_program_fail();
     test_ecc_read_reclaim();
-
-    gcfg.chip_count = 2;
-    gc_init(&gcfg);
     test_bad_block_and_two_chips();
+    test_full();
+    printf("[7] GC 중 실패 주입\n");
+    for (uint32_t seed = 1; seed <= 3; seed++) test_fault_storm(seed);
 
     mock_nand_destroy();
     printf("checks: %d passed, %d failed\n", checks - fails, fails);
