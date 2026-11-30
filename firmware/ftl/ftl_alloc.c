@@ -1,4 +1,6 @@
 #include "ftl_alloc.h"
+#include "ftl_bbt.h"
+#include "gc_ftl_if.h"
 
 #define BLOCKS_MAX (NAND_MAX_CHIPS * FTL_ACTIVE_BLOCKS_PER_CHIP)  /* 192 */
 
@@ -63,6 +65,15 @@ solid_err_t ftl_alloc_init(uint8_t chip_count)
     free_count = 0;
     open_idx = -1;
 
+    /* BBT가 있으면 그걸 믿고, 없으면(처음 부팅) 공장 마커를 검사해 BBT를 만든다.
+     * 데이터를 쓴 Block은 Main[0]이 FF가 아니라서 공장 검사를 다시 하면 BAD로 오판된다 */
+    bool have_bbt;
+    solid_err_t e = ftl_bbt_load(&have_bbt);
+    if (e != SOLID_OK) {
+        return e;
+    }
+    bool dirty = !have_bbt;
+
     uint16_t n = (uint16_t)(chip_count * FTL_ACTIVE_BLOCKS_PER_CHIP);
     for (uint16_t i = 0; i < n; i++) {
         uint8_t  chip  = (uint8_t)(i / FTL_ACTIVE_BLOCKS_PER_CHIP);
@@ -71,17 +82,28 @@ solid_err_t ftl_alloc_init(uint8_t chip_count)
         bool bad = false;
 
         *b = (block_t){ .state = FTL_BLK_BAD };
-        nand_result_t r = nand_is_factory_bad_block(chip, block, &bad);
-        if (r != NAND_OK) {
-            return ftl_from_nand(r);
+        if (have_bbt) {
+            bad = ftl_bbt_is_bad(chip, block);
+        } else {
+            nand_result_t r = nand_is_factory_bad_block(chip, block, &bad);
+            if (r != NAND_OK) {
+                return ftl_from_nand(r);
+            }
+            if (bad && (e = ftl_bbt_add(chip, block)) != SOLID_OK) {
+                return e;
+            }
         }
         if (bad) {
             continue;
         }
-        /* ponytail: 영속화 전이라 부팅마다 관리 영역을 전부 Erase(포맷). 복원이 생기면 여기서 대신 복원 */
-        r = nand_erase_block(chip, block);
+        /* ponytail: 체크포인트 전이라 부팅마다 관리 영역을 전부 Erase(포맷). 복원이 생기면 여기서 대신 복원 */
+        nand_result_t r = nand_erase_block(chip, block);
         if (r == NAND_ERR_ERASE_FAIL || r == NAND_ERR_TIMEOUT) {
-            continue;   /* 지워졌는지 모르는 Block은 BAD */
+            if ((e = ftl_bbt_add(chip, block)) != SOLID_OK) {   /* 지워졌는지 모르는 Block은 BAD */
+                return e;
+            }
+            dirty = true;
+            continue;
         }
         if (r != NAND_OK) {
             return ftl_from_nand(r);
@@ -89,6 +111,9 @@ solid_err_t ftl_alloc_init(uint8_t chip_count)
         b->state = FTL_BLK_FREE;
         b->erase_count = 1;
         free_count++;
+    }
+    if (dirty && (e = ftl_bbt_save()) != SOLID_OK) {
+        return e;
     }
     block_count = n;
     return SOLID_OK;
@@ -166,11 +191,9 @@ solid_err_t ftl_page_set_invalid(ppn_t ppn)
     return SOLID_OK;
 }
 
-solid_err_t ftl_get_block_info(uint8_t chip, uint16_t block, ftl_block_info_t *out)
+/* (chip, 칩 내 절대 block) → blocks[] 칸 */
+static solid_err_t find_block(uint8_t chip, uint16_t block, block_t **out)
 {
-    if (out == NULL) {
-        return ERR_FTL_INVALID_ARG;
-    }
     if (block_count == 0) {
         return ERR_FTL_NOT_READY;
     }
@@ -179,7 +202,20 @@ solid_err_t ftl_get_block_info(uint8_t chip, uint16_t block, ftl_block_info_t *o
     if (local >= FTL_ACTIVE_BLOCKS_PER_CHIP || idx >= block_count) {
         return ERR_FTL_RANGE;
     }
-    const block_t *b = &blocks[idx];
+    *out = &blocks[idx];
+    return SOLID_OK;
+}
+
+solid_err_t ftl_get_block_info(uint8_t chip, uint16_t block, ftl_block_info_t *out)
+{
+    block_t *b;
+    if (out == NULL) {
+        return ERR_FTL_INVALID_ARG;
+    }
+    solid_err_t e = find_block(chip, block, &b);
+    if (e != SOLID_OK) {
+        return e;
+    }
     out->state = (ftl_block_state_t)b->state;
     out->write_pointer = b->write_pointer;
     out->valid_pages = b->valid_pages;
@@ -191,6 +227,83 @@ solid_err_t ftl_get_block_info(uint8_t chip, uint16_t block, ftl_block_info_t *o
 uint16_t ftl_get_free_block_count(void)
 {
     return free_count;
+}
+
+/* from 상태인 Block을 to로. 아니면 ERR_FTL_BAD_STATE */
+static solid_err_t move_state(uint8_t chip, uint16_t block, uint8_t from, uint8_t to)
+{
+    block_t *b;
+    solid_err_t e = find_block(chip, block, &b);
+    if (e != SOLID_OK) {
+        return e;
+    }
+    if (b->state != from) {
+        return ERR_FTL_BAD_STATE;
+    }
+    b->state = to;
+    return SOLID_OK;
+}
+
+solid_err_t ftl_reserve_victim(uint8_t chip, uint16_t block)
+{
+    return move_state(chip, block, FTL_BLK_CLOSED, FTL_BLK_RESERVED);
+}
+
+solid_err_t ftl_unreserve_victim(uint8_t chip, uint16_t block)
+{
+    return move_state(chip, block, FTL_BLK_RESERVED, FTL_BLK_CLOSED);
+}
+
+solid_err_t ftl_victim_next_valid(uint8_t chip, uint16_t block, ppn_t *ppn)
+{
+    block_t *b;
+    solid_err_t e = find_block(chip, block, &b);
+    if (e != SOLID_OK) {
+        return e;
+    }
+    if (b->state != FTL_BLK_RESERVED) {
+        return ERR_FTL_BAD_STATE;
+    }
+    *ppn = INVALID_PPN;
+    for (uint8_t p = 0; p < NAND_PAGES_PER_BLOCK; p++) {
+        if (b->valid_map >> p & 1U) {
+            *ppn = idx_to_ppn((uint16_t)(b - blocks), p);
+            break;
+        }
+    }
+    return SOLID_OK;
+}
+
+solid_err_t ftl_reclaim_block(uint8_t chip, uint16_t block)
+{
+    block_t *b;
+    solid_err_t e = find_block(chip, block, &b);
+    if (e != SOLID_OK) {
+        return e;
+    }
+    if (b->state != FTL_BLK_RESERVED) {
+        return ERR_FTL_BAD_STATE;
+    }
+    if (b->valid_pages != 0) {
+        return ERR_FTL_VALID_REMAINS;
+    }
+    nand_result_t r = nand_erase_block(chip, block);
+    if (r == NAND_ERR_ERASE_FAIL || r == NAND_ERR_TIMEOUT) {
+        b->state = FTL_BLK_BAD;          /* 지워졌는지 모름 → 다시 안 씀 */
+        /* 재부팅 후에도 빼도록 BBT에 기록. 실패해도 GC 계약대로 ERASE_FAIL을 돌려준다
+         * ponytail: BBT 저장 실패는 이번 부팅 동안만 BAD로 남음. 알려야 하면 별도 카운터 추가 */
+        if (ftl_bbt_add(chip, block) == SOLID_OK) {
+            (void)ftl_bbt_save();
+        }
+        return ERR_NAND_ERASE_FAIL;
+    }
+    if (r != NAND_OK) {
+        return ftl_from_nand(r);         /* 상태 유지(RESERVED), GC가 CLOSED로 되돌림 */
+    }
+    uint32_t erases = b->erase_count + 1U;
+    *b = (block_t){ .state = FTL_BLK_FREE, .erase_count = erases };   /* 비트맵·wp·ECC 횟수 0 */
+    free_count++;
+    return SOLID_OK;
 }
 
 uint8_t ftl_block_note_ecc_corrected(ppn_t ppn)

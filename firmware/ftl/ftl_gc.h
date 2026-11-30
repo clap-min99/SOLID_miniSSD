@@ -1,6 +1,7 @@
 #ifndef SOLID_FTL_GC_H
 #define SOLID_FTL_GC_H
 
+#include <stdbool.h>
 #include <stdint.h>
 #include "solid_types.h"
 
@@ -28,6 +29,6 @@ typedef struct {
 solid_err_t ftl_get_block_info(uint8_t chip, uint16_t block, ftl_block_info_t *out);
 uint16_t    ftl_get_free_block_count(void);
 
-/* FTL-07에서 추가: ftl_reserve_victim / ftl_unreserve_victim / ftl_gc_move_one / ftl_reclaim_block */
+/* reserve / unreserve / move_one / reclaim 4개 선언은 firmware/gc/gc_ftl_if.h에 있음 (구현은 FTL) */
 
 #endif /* SOLID_FTL_GC_H */
