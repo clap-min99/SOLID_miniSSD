@@ -7,17 +7,16 @@ COMMON_DIR := $(ROOT)/firmware/common
 NAND_DIR := $(ROOT)/firmware/nand
 FTL_DIR := $(ROOT)/firmware/ftl
 GC_DIR := $(ROOT)/firmware/gc
-BOARD_DIR := ../3.bad_block_check
-UART_DIR := ../../common/uart
+BOARD_DIR := $(NAND_DIR)/board
 LINKER_SCRIPT := $(BOARD_DIR)/stm32f429zi.ld
 
 SOURCES := main.c $(BOARD_DIR)/startup.s $(BOARD_DIR)/uart_f429zi.c
 SOURCES += $(addprefix $(NAND_DIR)/,spi.c nand.c nand_geometry.c nand_io.c)
 SOURCES += $(addprefix $(FTL_DIR)/,address_mapper.c ftl.c ftl_alloc.c ftl_bbt.c ftl_checkpoint.c ftl_map.c)
 SOURCES += $(GC_DIR)/gc.c
-HEADERS := $(wildcard $(COMMON_DIR)/*.h $(NAND_DIR)/*.h $(FTL_DIR)/*.h $(GC_DIR)/*.h) $(UART_DIR)/uart.h
+HEADERS := $(wildcard $(COMMON_DIR)/*.h $(NAND_DIR)/*.h $(FTL_DIR)/*.h $(GC_DIR)/*.h) $(BOARD_DIR)/uart.h
 
-CPPFLAGS += -I$(COMMON_DIR) -I$(FTL_DIR) -I$(GC_DIR) -I$(UART_DIR)
+CPPFLAGS += -I$(COMMON_DIR) -I$(FTL_DIR) -I$(GC_DIR) -I$(BOARD_DIR)
 CFLAGS += -mcpu=cortex-m4 -mthumb -mfloat-abi=soft -Og -g3
 CFLAGS += -Wall -Wextra -Werror -ffreestanding -fno-builtin -ffunction-sections -fdata-sections
 CFLAGS += -Wa,--noexecstack
