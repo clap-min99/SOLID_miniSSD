@@ -56,6 +56,8 @@ addr_to_ppn(addr) → ppn
 
 **결정 (2026-11-20):** 관리 영역 시작 Block `FTL_FIRST_BLOCK = 0`. FTL·GC 인터페이스의 `block`은 칩 내 절대 Block 번호. 공장 Bad Block은 초기화 때 `nand_is_factory_bad_block`으로 검사해 BAD 표시
 
+**변경 (2026-11-25~12-01):** 공장 검사는 처음 부팅(BBT 없음) 때만 하고, 이후에는 NAND에 저장된 BBT를 사용 (데이터를 쓴 Block의 오판 방지). Erase 실패·Program 2회 실패 Block도 BBT에 기록. 상세: `firmware/ftl/README.md` Bad Block 관리
+
 ## 4. `nand_*` 헤더 계약 + 오류 코드
 
 ### 4-1. 함수

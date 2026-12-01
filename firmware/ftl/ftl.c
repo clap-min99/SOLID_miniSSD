@@ -52,6 +52,9 @@ static solid_err_t program_and_remap(uint16_t lpn, ppn_t old, const uint8_t *buf
         return ERR_FTL_INTERNAL;
     }
     *nand_res = nand_program_page(addr, buf);
+    if (*nand_res == NAND_ERR_PROGRAM_FAIL) {
+        ftl_block_note_program_fail(ppn);  /* 이 Block은 닫고, 실패가 반복된 Block이면 GC 회수 때 BAD */
+    }
     if (*nand_res != NAND_OK) {
         return ftl_from_nand(*nand_res);   /* 이 Page는 버림 (쓴 것도 유효도 아님 → 무효로 셈) */
     }
