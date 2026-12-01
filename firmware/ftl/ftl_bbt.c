@@ -1,5 +1,6 @@
 #include "ftl_bbt.h"
 #include "ftl_alloc.h"
+#include "ftl_metadata.h"
 
 /*
  * BBT Page 형식 (2,048B, 리틀 엔디언)
@@ -50,7 +51,7 @@ static bool page_valid(void)
 {
     uint16_t n = (uint16_t)(page[8] | page[9] << 8);
     return page[0] == 0xFF && page[1] == 'B' && page[2] == 'B' && page[3] == 'T' &&
-           n <= FTL_BBT_MAX_ENTRIES && get32(page + CRC_OFF) == crc32(page, CRC_OFF);
+           n <= FTL_BBT_MAX_ENTRIES && ftl_meta_get32(page + CRC_OFF) == ftl_meta_crc32(page, CRC_OFF);
 }
 
 /* page[]가 전부 FF(지워진 Page)인지 */
@@ -205,7 +206,7 @@ static void build_page(void)
     }
     seq++;
     page[1] = 'B'; page[2] = 'B'; page[3] = 'T';
-    put32(page + 4, seq);
+    ftl_meta_put32(page + 4, seq);
     page[8] = (uint8_t)count;
     page[9] = (uint8_t)(count >> 8);
     for (uint16_t i = 0; i < count; i++) {

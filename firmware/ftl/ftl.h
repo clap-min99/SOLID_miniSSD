@@ -8,8 +8,14 @@
 
 /* HIL이 부르는 FTL 진입점 (FTL-03~06). buf는 항상 2KiB(NAND_PAGE_SIZE) */
 
-/* L2P와 Block 표를 초기화. chip_count = 실제 연결된 NAND 수 */
+/* 일반 부팅에서 저장된 상태를 복원한다. chip_count는 연결된 NAND 칩 수다. */
 solid_err_t ftl_init(uint8_t chip_count);
+
+/* 명시적 포맷. 데이터 관리 영역을 지우고 빈 체크포인트를 저장한다. */
+solid_err_t ftl_format(uint8_t chip_count);
+
+/* 리셋 전에 현재 L2P 매핑과 블록 할당 상태를 저장한다. */
+solid_err_t ftl_flush(void);
 
 /* 새 Page에 쓰고 매핑을 바꾼다 (Out-of-place). 실패하면 기존 매핑·데이터 유지 */
 solid_err_t ftl_write(uint16_t lpn, const uint8_t *buf);

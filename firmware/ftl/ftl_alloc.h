@@ -12,8 +12,11 @@
 #define FTL_GC_RESERVED_BLOCKS 1U  /* 마지막 Free Block 1개는 GC 전용 */
 #define FTL_PROGRAM_FAIL_RETIRE 2U /* 같은 Block에서 Program이 이 횟수만큼 실패하면 은퇴 */
 
-/* 칩 0 ~ chip_count-1 의 관리 영역 준비: 공장 Bad Block은 BAD, 나머지는 Erase 후 FREE */
+/* 명시적 포맷 경로에서만 호출한다. 정상 데이터 블록을 Erase 후 FREE로 만든다. */
 solid_err_t ftl_alloc_init(uint8_t chip_count);
+
+/* 블록 상태를 먼저 복원한다. 유효 Page 비트맵은 이후 L2P 매핑으로 재구성한다. */
+solid_err_t ftl_alloc_restore(uint8_t chip_count, const uint8_t *records);
 
 /* 다음 빈 Page 하나를 예약. Host(for_gc = false)는 GC 예비 Block을 열지 못한다 */
 solid_err_t ftl_alloc_page(bool for_gc, ppn_t *out);

@@ -54,7 +54,11 @@ static void setup(void)
     c.strict_sequential = true;   /* Block 안 순차 Program 규칙까지 검사 */
     mock_nand_reset(&c);
     assert(nand_init() == NAND_OK);
-    assert(ftl_init(1) == SOLID_OK);
+    assert(ftl_init(1) == ERR_FTL_NO_META);
+    mock_nand_stats_t stats;
+    mock_nand_get_stats(&stats);
+    assert(stats.erase_calls == 0 && stats.program_calls == 0);
+    assert(ftl_format(1) == SOLID_OK);
     memset(gen, 0, sizeof gen);
 }
 
@@ -121,6 +125,36 @@ int main(void)
     assert(ftl_reserve_victim(0, FTL_ACTIVE_BLOCKS_PER_CHIP) == ERR_FTL_RANGE);
     assert(ftl_gc_move_one(0, cb, NULL) == ERR_FTL_INVALID_ARG);
     verify_all();
+
+    /* 체크포인트 저장 후 재부팅을 모사하고 복원 중 Program·Erase가 없는지 확인한다. */
+    assert(ftl_flush() == SOLID_OK);
+    mock_nand_clear_stats();
+    assert(ftl_init(2) == ERR_FTL_META_CORRUPT);
+    assert(ftl_init(1) == SOLID_OK);
+    mock_nand_stats_t stats;
+    mock_nand_get_stats(&stats);
+    assert(stats.erase_calls == 0 && stats.program_calls == 0);
+    verify_all();
+    random_round(15);
+    verify_all();
+    assert(ftl_flush() == SOLID_OK);
+    assert(ftl_init(1) == SOLID_OK);
+    verify_all();
+    assert(mock_nand_violations() == 0);
+
+    /* 데이터 변경 후 체크포인트 저장에 실패한 상황을 재현한다. */
+    write_ok(0, 16);
+    mock_nand_inject(MOCK_OP_PROGRAM, MOCK_ANY_CHIP, MOCK_ANY_BLOCK, NAND_ERR_PROGRAM_FAIL, 1);
+    assert(ftl_flush() == ERR_NAND_PROGRAM_FAIL);
+    assert(ftl_write(0, w) == ERR_FTL_NOT_READY);
+    mock_nand_clear_stats();
+    assert(ftl_init(1) == ERR_FTL_META_CORRUPT);
+    mock_nand_get_stats(&stats);
+    assert(stats.erase_calls == 0 && stats.program_calls == 0);
+
+    assert(ftl_format(1) == SOLID_OK);
+    assert(ftl_init(1) == SOLID_OK);
+    assert(ftl_read(0, r) == ERR_FTL_UNMAPPED);
 
     /* 5. 서로 다른 LPN으로 꽉 채우면 결국 NO_SPACE, 이미 쓴 데이터는 그대로 읽힘 */
     setup();

@@ -1,6 +1,8 @@
 #include "spi.h"
 #include "stm32f429_regs.h"
 
+_Static_assert(NAND_SPI_BR <= 7U, "SPI1 baud-rate field is 3 bits");
+
 static int wait_flag(uint32_t mask, int set)
 {
     unsigned int timeout = 1000000;
@@ -35,9 +37,9 @@ void spi_init(void)
     // SPI control register 1
     // SSM(Software slave management): When the SSM bit is set, the NSS pin input is replaced with the value from the SSI bit
     // SSI(Internal slave select): Only when the SSM bit is set. The value of this bit is forced onto the NSS pin and the IO value of the NSS pin is ignored
-    // BR(Baud rate control): When 111, f/256
+    // BR(Baud rate control): PCLK2 / 2^(NAND_SPI_BR + 1)
     // MSTR(Master selection): When 1, Master configuration
-    SPI1_CR1 = (1u << 9) | (1u << 8) | (7u << 3) | (1u << 2); // SSM: 1, SSI: 1, BR[2:0]: 111, MSTR: 1
+    SPI1_CR1 = (1u << 9) | (1u << 8) | (NAND_SPI_BR << 3) | (1u << 2);
 
     // 6. SPI1 활성화
     // SPE(SPI enable): When 1, peripheral enabled
