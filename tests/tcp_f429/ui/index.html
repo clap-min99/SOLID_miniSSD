@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SOLID Mini SSD</title>
+<style>
+:root{--bg:#0e1420;--card:#172033;--line:#2a3754;--ink:#e8eefb;--mute:#93a3c2;--valid:#3ecf8e;--invalid:#f0883e;--empty:#26324d;--acc:#5aa9ff;--bad:#ff5d6c;--gc:#c792ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Malgun Gothic",system-ui,sans-serif}
+main{max-width:1180px;margin:0 auto;padding:20px 16px 48px;display:grid;gap:16px}
+header{display:flex;align-items:center;gap:12px;flex-wrap:wrap}h1{font-size:22px;margin:0}h2{font-size:15px;margin:0 0 12px;color:var(--mute);font-weight:600}
+.pill{padding:3px 12px;border-radius:99px;font-size:13px;background:var(--empty)}.on{background:#123d2c;color:var(--valid)}.off{background:#471c25;color:#ff9aa4}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;min-width:0}
+.flow{display:grid;grid-template-columns:repeat(9,auto);align-items:center;justify-content:space-between;gap:6px}
+.node{border:1px solid var(--line);border-radius:12px;padding:10px 14px;text-align:center;background:#111a2b;transition:.2s}
+.node b{display:block}.node small{color:var(--mute);font-size:12px}.node.hot{border-color:var(--acc);box-shadow:0 0 0 3px #5aa9ff33}.node.gc.hot{border-color:var(--gc);box-shadow:0 0 0 3px #c792ff44}
+.wire{color:var(--mute);font-size:12px;text-align:center}.wire i{display:block;font-style:normal;font-size:18px;line-height:1}
+.stats{display:grid;grid-template-columns:repeat(6,1fr);gap:12px}.stat b{font-size:24px;display:block;font-variant-numeric:tabular-nums}.stat span{color:var(--mute);font-size:13px}
+.blocks{display:grid;grid-template-columns:repeat(8,1fr);gap:10px}
+.blk{border:1px solid var(--line);border-radius:10px;padding:8px;background:#111a2b}.blk.OPEN{border-color:var(--acc)}.blk.BAD{border-color:var(--bad);opacity:.6}.blk.flash{animation:f 1.2s}@keyframes f{0%{background:#4b2f74}}
+.blk .t{display:flex;justify-content:space-between;font-size:12px;color:var(--mute)}.blk .t b{color:var(--ink)}
+.bar{display:flex;height:34px;border-radius:6px;overflow:hidden;background:var(--empty);margin:6px 0}.bar i{display:block;transition:width .3s}.v{background:var(--valid)}.x{background:var(--invalid)}
+.legend{display:flex;gap:16px;font-size:13px;color:var(--mute);flex-wrap:wrap;margin-bottom:10px}.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+label{font-size:13px;color:var(--mute);display:grid;gap:4px}input{font:inherit;color:var(--ink);background:#0e1626;border:1px solid var(--line);border-radius:8px;padding:8px 10px;width:100%;min-width:0}
+button{font:inherit;font-weight:600;border:0;border-radius:8px;padding:9px 16px;background:var(--acc);color:#06203f;cursor:pointer}button.s{background:#2c3a5a;color:var(--ink)}button:disabled{opacity:.5}
+button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.row{display:flex;gap:10px;margin-top:12px;flex-wrap:wrap}.out{margin-top:12px;padding:10px 12px;background:#0e1626;border-radius:8px;font-size:14px;min-height:44px;overflow-wrap:anywhere;white-space:pre-wrap}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}th{color:var(--mute);text-align:left;font-weight:500}td,th{padding:5px 8px;border-bottom:1px solid var(--line)}.scroll{overflow-x:auto}
+.W{color:var(--invalid)}.R{color:var(--valid)}.E{color:var(--bad)}
+.prog{height:8px;background:var(--empty);border-radius:4px;overflow:hidden;margin-top:10px}.prog i{display:block;height:100%;background:var(--acc);width:0;transition:width .3s}
+.note{color:var(--mute);font-size:13px;margin:10px 0 0}
+@media(max-width:860px){.flow{grid-template-columns:1fr}.wire i{transform:rotate(90deg)}.stats{grid-template-columns:repeat(3,1fr)}.blocks{grid-template-columns:repeat(4,1fr)}.two{grid-template-columns:1fr}}
+</style></head><body><main>
+<header><h1>SOLID Mini SSD</h1><span id="online" class="pill off">연결 확인 중</span><span id="ready" class="pill"></span><span id="backend" class="pill"></span></header>
+
+<section class="card"><h2>데이터가 지나가는 길</h2><div class="flow">
+<div class="node" id="n-host"><b>호스트</b><small id="hostname">대기 중</small></div>
+<div class="wire"><i>⇄</i>LAN TCP</div><div class="node" id="n-hil"><b>HIL</b><small>명령 해석</small></div>
+<div class="wire"><i>⇄</i></div><div class="node" id="n-ftl"><b>FTL</b><small id="ftlmap">LPN → 물리 위치</small></div>
+<div class="wire"><i>⇄</i></div><div class="node gc" id="n-gc"><b>GC</b><small id="gcnote">대기 중</small></div>
+<div class="wire"><i>⇄</i>SPI</div><div class="node" id="n-nand"><b>NAND</b><small>W25N01GV 1개</small></div>
+</div></section>
+
+<section class="card stats">
+<div class="stat"><b id="s-w">–</b><span>쓰기 성공</span></div><div class="stat"><b id="s-r">–</b><span>읽기 성공</span></div>
+<div class="stat"><b id="s-e">–</b><span>오류 응답</span></div><div class="stat"><b id="s-free">–</b><span>빈 Block / 24</span></div>
+<div class="stat"><b id="s-gc">–</b><span>GC가 비운 Block</span></div><div class="stat"><b id="s-waf">–</b><span>WAF (GC 이동 포함)</span></div>
+</section>
+
+<section class="card"><h2>NAND Block 24개 (Block 하나 = 64 Page = 128KiB)</h2>
+<div class="legend"><span><i class="v"></i>유효 데이터</span><span><i class="x"></i>쓰레기 (GC가 치울 것)</span><span><i style="background:var(--empty)"></i>비어 있음</span><span><i style="border:2px solid var(--acc)"></i>지금 쓰는 Block</span></div>
+<div class="blocks" id="blocks"></div></section>
+
+<div class="two">
+<section class="card"><h2>직접 쓰고 읽기</h2>
+<div style="display:grid;grid-template-columns:110px 1fr;gap:10px"><label>LBA (0~8191)<input id="lba" type="number" value="4096" min="0" max="8191"></label><label>저장할 글자<input id="text" value="안녕, SOLID SSD!"></label></div>
+<div class="row"><button id="b-write">쓰기</button><button id="b-read" class="s">읽기</button><button id="b-flush" class="s">저장 완료(flush)</button></div>
+<div class="out" id="out">쓰기를 누르면 여기에 결과가 나와요.</div>
+<p class="note">보드를 리셋하거나 끄기 전에는 꼭 flush를 누르세요. 안 누르면 다음 부팅 때 복원하지 못해요.</p></section>
+
+<section class="card"><h2>GC 보기: 무작위 덮어쓰기</h2>
+<div class="grid3"><label>시작 LBA<input id="base" type="number" value="4200" min="0"></label><label>사용할 Page 수<input id="pages" type="number" value="700" min="1"></label><label>쓰기 횟수<input id="writes" type="number" value="3000" min="1"></label></div>
+<div class="row"><button id="b-stress">시작</button></div>
+<div class="prog"><i id="prog"></i></div><div class="out" id="stress">빈 Block이 2개 이하가 되면 GC가 시작돼요.</div></section>
+</div>
+
+<section class="card"><h2>보드가 받은 최근 명령</h2><div class="scroll"><table><thead><tr><th>#</th><th>보낸 곳</th><th>명령</th><th>LBA</th><th>NAND 위치</th><th>보드 처리 시간</th><th>결과</th></tr></thead><tbody id="log"></tbody></table></div></section>
+</main>
+<script>
+const $=i=>document.getElementById(i), n=v=>Number(v).toLocaleString('ko-KR');
+let prev=null, cleared={};
+const ip=v=>[24,16,8,0].map(s=>(v>>>s)&255).join('.');
+const who=(v,ui)=>{const a=ip(v);return a===ui?'PC 화면':a+' (Jetson 등)'};
+function hot(id,on){$(id).classList.toggle('hot',on)}
+async function post(u,b){const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});return r.json()}
+function draw(s){
+  $('online').textContent=s.online?'보드 연결됨':'보드 응답 없음'; $('online').className='pill '+(s.online?'on':'off');
+  drawStress(s.stress);
+  if(!s.online){$('ready').textContent='';return}
+  $('backend').textContent=s.backend==='nand'?'NAND 저장':'RAM 저장';
+  const nand=s.backend==='nand', ok=!nand||s.blocks.length>0;
+  $('ready').textContent=ok?'FTL 준비됨':'포맷 필요'; $('ready').className='pill '+(ok?'on':'off');
+  $('s-w').textContent=n(s.writes);$('s-r').textContent=n(s.reads);$('s-e').textContent=n(s.errors);
+  $('s-free').textContent=nand?s.free:'–';$('s-gc').textContent=nand?n(s.gc_reclaimed):'–';
+  $('s-waf').textContent=nand&&s.writes?((s.writes+s.gc_moved)/s.writes).toFixed(2):'–';
+  const log=s.log.sort((a,b)=>b.seq-a.seq), last=log[0];
+  const active=prev&&s.commands!==prev.commands, gc=prev&&nand&&s.gc_calls!==prev.gc_calls;
+  ['n-host','n-hil','n-ftl','n-nand'].forEach(i=>hot(i,!!active)); hot('n-gc',!!gc);
+  if(last){$('hostname').textContent=who(last.ip,s.ui_ip); $('ftlmap').textContent=last.block!==undefined?`LBA ${last.lpn} → Block ${last.block}, Page ${last.page}`:'LPN → 물리 위치'}
+  if(nand)$('gcnote').textContent=gc?'동작 중':s.gc_calls?`옮긴 Page ${n(s.gc_moved)}개`:'대기 중';
+  const box=$('blocks');
+  if(box.children.length!==s.blocks.length)box.innerHTML=s.blocks.map((_,i)=>`<div class="blk"><div class="t"><b>${i}</b><span></span></div><div class="bar"><i class="v"></i><i class="x"></i></div><div class="t"><span></span><span></span></div></div>`).join('');
+  const label={FREE:'빈 칸',OPEN:'쓰는 중',CLOSED:'다 참',BAD:'불량',RESERVED:'GC 중'};
+  s.blocks.forEach(([st,wp,valid,er],i)=>{const e=box.children[i],t=e.querySelectorAll('span');
+    e.className='blk '+st; if(prev&&prev.blocks&&prev.blocks[i]&&prev.blocks[i][3]!==er){cleared[i]=Date.now()} if(Date.now()-(cleared[i]||0)<1200)e.classList.add('flash');
+    t[0].textContent=label[st];e.querySelector('.v').style.width=valid/.64+'%';e.querySelector('.x').style.width=(wp-valid)/.64+'%';
+    t[1].textContent=`유효 ${valid}`;t[2].textContent=`지움 ${er}`;e.title=`Block ${i}: 쓴 Page ${wp}, 유효 ${valid}, 쓰레기 ${wp-valid}, 지운 횟수 ${er}`});
+  $('log').innerHTML=log.slice(0,10).map(e=>`<tr><td>${e.seq}</td><td>${who(e.ip,s.ui_ip)}</td><td class="${e.op===1?'W':e.op===2?'R':'E'}">${e.op===1?'쓰기':e.op===2?'읽기':'알 수 없음'}</td><td>${e.lpn}</td><td>${e.block!==undefined?`Block ${e.block} · Page ${e.page}`:'–'}</td><td>${(e.us/1000).toFixed(2)} ms</td><td class="${e.status?'E':'R'}">${e.status?'오류 0x'+e.status.toString(16):'성공'}</td></tr>`).join('');
+  prev=s;
+}
+function drawStress(t){
+  $('b-stress').textContent=t&&t.running?'멈추기':'시작';
+  if(!t)return; $('prog').style.width=100*t.writes/t.total+'%';
+  $('stress').textContent=`쓰기 ${n(t.writes)} / ${n(t.total)}  ·  오류 ${t.errors}  ·  ${t.kib_s.toFixed(0)} KiB/s  ·  가장 느린 쓰기 ${t.max_ms.toFixed(0)} ms\n확인한 Page ${n(t.verified)}, 불일치 ${t.mismatch}  ${t.running?'':'· '+t.message}`;
+}
+$('b-write').onclick=async()=>{const r=await post('/api/write',{lba:+$('lba').value,text:$('text').value});$('out').textContent=r.error||`쓰기 ${r.name} (${r.ms.toFixed(1)} ms)`};
+$('b-read').onclick=async()=>{const r=await post('/api/read',{lba:+$('lba').value});$('out').textContent=r.error||(r.status?`읽기 실패: ${r.name}`:`읽은 글자: ${r.text}\n앞 32바이트: ${r.hex}\n(${r.ms.toFixed(1)} ms)`)};
+$('b-flush').onclick=async()=>{const r=await post('/api/flush');$('out').textContent=r.error||(r.flush===0?'flush 성공. 이제 리셋해도 데이터가 남아요.':'flush 실패: 0x'+Number(r.flush).toString(16))};
+$('b-stress').onclick=async()=>{const r=await post('/api/stress',{base:+$('base').value,pages:+$('pages').value,writes:+$('writes').value});if(r.error)$('stress').textContent=r.error};
+(async function loop(){try{draw(await (await fetch('/api/state')).json())}catch(e){$('online').textContent='UI 서버가 꺼져 있음';$('online').className='pill off'}setTimeout(loop,400)})();
+</script></body></html>
