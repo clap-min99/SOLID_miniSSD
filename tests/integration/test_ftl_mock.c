@@ -365,37 +365,104 @@ static void test_full(void)
     CHECK(mock_nand_violations() == 0, "NAND 규칙 위반 %u", (unsigned)mock_nand_violations());
 }
 
-/* 7. GC 가 도는 중에 Program / Erase / 원본 읽기 실패를 계속 섞는다.
- *    쓰기 실패는 허용되지만, 성공한 쓰기의 데이터는 하나도 잃으면 안 된다 */
+/* GC 이벤트에서 실패 원인별로 세기 (gc_stats_t 는 원인을 나누지 않는다) */
+static uint32_t ev_dst_program, ev_src_read, ev_not_free;
+static uint32_t storm_dst_program, storm_src_read;   /* 모든 seed 합계 */
+static void count_gc_event(gc_event_t ev, uint8_t chip, uint16_t block, uint32_t value)
+{
+    (void)chip; (void)block;
+    if (ev == GC_EV_MOVE_FAIL && value == ERR_FTL_DST_PROGRAM) ev_dst_program++;
+    if (ev == GC_EV_MOVE_FAIL && value == ERR_FTL_SRC_READ) ev_src_read++;
+    if (ev == GC_EV_ERASE_FAIL) ev_not_free++;   /* Erase 실패 + Program 2회 실패 은퇴 */
+}
+
+static uint32_t count_bad(uint8_t chips)
+{
+    uint32_t bad = 0;
+    for (uint8_t c = 0; c < chips; c++) {
+        for (uint16_t b = FTL_FIRST_BLOCK; b < FTL_FIRST_BLOCK + FTL_ACTIVE_BLOCKS_PER_CHIP; b++) {
+            ftl_block_info_t bi;
+            bad += ftl_get_block_info(c, b, &bi) == SOLID_OK && bi.state == FTL_BLK_BAD;
+        }
+    }
+    return bad;
+}
+
+#define STORM_LPN    1500u
+#define STORM_WRITES 20000u
+
+/* 7. GC 가 도는 중에 Program / Erase / 원본 읽기 실패를 섞는다.
+ *    Program 이 2번 실패한 Block 은 은퇴하므로, 은퇴해도 공간이 남는 빈도(500번마다 1번)로 넣는다.
+ *    공간이 남아 있으니 쓰기는 하나도 실패하면 안 된다 */
 static void test_fault_storm(uint32_t seed)
 {
     setup(2, seed);
     CHECK(ftl_init(2) == SOLID_OK, "ftl_init");
-    for (uint16_t lpn = 0; lpn < 1500; lpn++) host_write(lpn);
-    uint32_t err = 0, unexpected = 0;
-    for (uint32_t n = 1; n <= 20000; n++) {
-        if (n % 97 == 0)  mock_nand_inject(MOCK_OP_PROGRAM, MOCK_ANY_CHIP, MOCK_ANY_BLOCK, NAND_ERR_PROGRAM_FAIL, 1);
-        if (n % 4001 == 0) mock_nand_inject(MOCK_OP_ERASE, MOCK_ANY_CHIP, MOCK_ANY_BLOCK, NAND_ERR_ERASE_FAIL, 1);
-        if (n % 1501 == 0) mock_nand_inject(MOCK_OP_READ, MOCK_ANY_CHIP, MOCK_ANY_BLOCK, NAND_ERR_ECC_UNCORRECTABLE, 1);
-        solid_err_t e = host_write((uint16_t)(rnd() % 1500));
-        if (e != SOLID_OK) {
-            err++;
-            if (e != ERR_FTL_NO_SPACE && e != ERR_NAND_PROGRAM_FAIL) unexpected++;
+    ev_dst_program = ev_src_read = ev_not_free = 0;
+    gc_set_logger(count_gc_event);
+    uint32_t err = 0, erase_injected = 0;
+    for (uint16_t lpn = 0; lpn < STORM_LPN; lpn++) err += host_write(lpn) != SOLID_OK;
+    for (uint32_t n = 1; n <= STORM_WRITES; n++) {
+        if (n % 500 == 0) mock_nand_inject(MOCK_OP_PROGRAM, MOCK_ANY_CHIP, MOCK_ANY_BLOCK, NAND_ERR_PROGRAM_FAIL, 1);
+        if (n % 4001 == 0) {
+            mock_nand_inject(MOCK_OP_ERASE, MOCK_ANY_CHIP, MOCK_ANY_BLOCK, NAND_ERR_ERASE_FAIL, 1);
+            erase_injected++;
         }
+        if (n % 1501 == 0) mock_nand_inject(MOCK_OP_READ, MOCK_ANY_CHIP, MOCK_ANY_BLOCK, NAND_ERR_ECC_UNCORRECTABLE, 1);
+        err += host_write((uint16_t)(rnd() % STORM_LPN)) != SOLID_OK;
         if (n % 5000 == 0) {
             mock_nand_clear_injections();
             CHECK(verify_all() == 0, "[storm@%u] 데이터 손실", (unsigned)n);
             check_table(2, "storm");
         }
     }
+    gc_set_logger(NULL);
     gc_stats_t g;
     gc_get_stats(&g);
-    CHECK(unexpected == 0, "예상 밖 오류 %u", (unsigned)unexpected);
-    CHECK(g.move_fail > 0 && g.erase_fail > 0, "GC 실패 경로가 실행되지 않음 (move %u erase %u)",
-          (unsigned)g.move_fail, (unsigned)g.erase_fail);
+    uint32_t bad = count_bad(2);
+    CHECK(err == 0, "공간이 남았는데 쓰기 실패 %u", (unsigned)err);
+    storm_dst_program += ev_dst_program;
+    storm_src_read += ev_src_read;
+    CHECK(bad > erase_injected, "Program 2회 실패 은퇴가 없음 (BAD %u, Erase 실패 주입 %u)", (unsigned)bad,
+          (unsigned)erase_injected);
+    CHECK(bad == ev_not_free, "BAD %u != GC 가 회수 못 한 Block %u", (unsigned)bad, (unsigned)ev_not_free);
     CHECK(mock_nand_violations() == 0, "NAND 규칙 위반 %u", (unsigned)mock_nand_violations());
-    printf("    seed %-2u: 쓰기 실패 %u / 20000, GC 이동 실패 %u, Erase 실패 %u, 회수 %u\n", (unsigned)seed, (unsigned)err,
-           (unsigned)g.move_fail, (unsigned)g.erase_fail, (unsigned)g.blocks_reclaimed);
+    printf("    seed %-2u: 쓰기 실패 %u / %u, GC 이동 실패 Program %u + Read %u, BAD %u, 회수 %u\n", (unsigned)seed,
+           (unsigned)err, STORM_WRITES, (unsigned)ev_dst_program, (unsigned)ev_src_read, (unsigned)bad,
+           (unsigned)g.blocks_reclaimed);
+}
+
+/* 8. Program 실패를 많이(97번마다 1번) 넣어 은퇴로 공간이 바닥날 때까지.
+ *    - 정말 공간이 없을 때만 NO_SPACE (남은 여유가 2 Block 미만)
+ *    - 그 뒤에는 실패가 사라져도 계속 NO_SPACE, 이미 쓴 데이터는 전부 읽힌다 */
+static void test_retire_until_full(uint32_t seed)
+{
+    setup(2, seed);
+    CHECK(ftl_init(2) == SOLID_OK, "ftl_init");
+    uint32_t err = 0;
+    for (uint16_t lpn = 0; lpn < STORM_LPN; lpn++) err += host_write(lpn) != SOLID_OK;
+    CHECK(err == 0, "채우기 실패 %u", (unsigned)err);
+    solid_err_t e = SOLID_OK;
+    uint32_t n = 0;
+    while (n < STORM_WRITES) {
+        n++;
+        if (n % 97 == 0) mock_nand_inject(MOCK_OP_PROGRAM, MOCK_ANY_CHIP, MOCK_ANY_BLOCK, NAND_ERR_PROGRAM_FAIL, 1);
+        if ((e = host_write((uint16_t)(rnd() % STORM_LPN))) != SOLID_OK) break;
+    }
+    mock_nand_clear_injections();
+    uint32_t bad = count_bad(2);
+    int slack = (int)((48u - bad) * NAND_PAGES_PER_BLOCK) - (int)STORM_LPN;   /* BAD 를 뺀 Page - 유효 데이터 */
+    CHECK(e == ERR_FTL_NO_SPACE, "멈춘 이유 0x%02X (n %u)", (unsigned)e, (unsigned)n);
+    CHECK(slack >= 0 && slack < 2 * (int)NAND_PAGES_PER_BLOCK, "남은 여유 %d Page (BAD %u)", slack, (unsigned)bad);
+    uint32_t other = 0;
+    for (uint32_t k = 0; k < 500; k++) other += host_write((uint16_t)(rnd() % STORM_LPN)) != ERR_FTL_NO_SPACE;
+    CHECK(other == 0, "바닥난 뒤 NO_SPACE 가 아닌 결과 %u", (unsigned)other);
+    CHECK(count_bad(2) == bad, "바닥난 뒤 BAD 가 바뀜 %u → %u", (unsigned)bad, (unsigned)count_bad(2));
+    CHECK(verify_all() == 0, "데이터 손실");
+    check_table(2, "retire");
+    CHECK(mock_nand_violations() == 0, "NAND 규칙 위반 %u", (unsigned)mock_nand_violations());
+    printf("    seed %-2u: %u번째 쓰기에서 NO_SPACE, BAD %u / 48, 남은 여유 %d Page\n", (unsigned)seed, (unsigned)n,
+           (unsigned)bad, slack);
 }
 
 int main(void)
@@ -410,7 +477,11 @@ int main(void)
     test_bad_block_and_two_chips();
     test_full();
     printf("[7] GC 중 실패 주입\n");
-    for (uint32_t seed = 1; seed <= 3; seed++) test_fault_storm(seed);
+    for (uint32_t seed = 1; seed <= 10; seed++) test_fault_storm(seed);
+    CHECK(storm_dst_program > 0 && storm_src_read > 0, "GC 이동 실패 경로가 실행되지 않음 (Program %u Read %u)",
+          (unsigned)storm_dst_program, (unsigned)storm_src_read);
+    printf("[8] Program 실패 반복 → Block 은퇴로 공간 부족\n");
+    for (uint32_t seed = 1; seed <= 3; seed++) test_retire_until_full(seed);
 
     mock_nand_destroy();
     printf("checks: %d passed, %d failed\n", checks - fails, fails);
