@@ -271,7 +271,7 @@ static void test_waf(uint16_t range, uint32_t writes, uint32_t seed)
            (unsigned)worst.reads, (unsigned)worst.programs, (unsigned)worst.erases, est_ms(worst));
 }
 
-/* 3. Program 실패 주입 → FTL 이 다음 Page 로 1번 재시도. 두 번 연속이면 실패 + 기존 데이터 유지 */
+/* 3. Program 실패 주입 → 실패한 Block 은 은퇴, 새 Block 에서 1번 재시도. 두 번 연속이면 실패 + 기존 데이터 유지 */
 static void test_program_fail(void)
 {
     printf("[3] Program 실패 주입\n");
@@ -292,11 +292,13 @@ static void test_program_fail(void)
     CHECK(verify_all() == 0, "실패 후 기존 데이터가 바뀜");
     check_table(8, "pf2");
 
-    /* 실패한 Page 들은 invalid 로 남아 GC 대상이 된다 (write_pointer 는 전진) */
+    /* 첫 실패에서 Block 0 은 은퇴(닫힘): 더 쓰지 않고, GC 가 비우면 BAD 가 된다.
+     * LPN 0~9 + 실패한 Page 1 = wp 11, invalid = 옛 LPN 5 + 실패한 Page = 2 */
     ftl_block_info_t bi;
     ftl_get_block_info(0, 0, &bi);
-    CHECK(bi.write_pointer == 14 && bi.invalid_pages == 4, "chip0 block0 wp %u invalid %u (14/4 기대)",
-          bi.write_pointer, bi.invalid_pages);
+    CHECK(bi.state == FTL_BLK_CLOSED && bi.write_pointer == 11 && bi.invalid_pages == 2,
+          "chip0 block0 state %u wp %u invalid %u (CLOSED/11/2 기대)",
+          (unsigned)bi.state, bi.write_pointer, bi.invalid_pages);
     CHECK(mock_nand_violations() == 0, "NAND 규칙 위반 %u", (unsigned)mock_nand_violations());
 }
 

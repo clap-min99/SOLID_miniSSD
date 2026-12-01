@@ -116,18 +116,19 @@ int main(void)
     assert(read_is(5, 0xB2) && ppn_of(5) == 1);
     assert(info0().valid_pages == 1 && info0().invalid_pages == 1);
 
-    /* Program 1번 실패 → 다음 Page로 재시도해서 성공, 실패한 Page는 무효로 남음 */
+    /* Program 1번 실패 → 그 Block은 은퇴(닫힘), 새 Block에서 재시도해서 성공 */
     program_fails = 1;
     fill(0xC3);
     assert(ftl_write(5, w) == SOLID_OK);
-    assert(read_is(5, 0xC3) && ppn_of(5) == 3);
-    assert(info0().valid_pages == 1 && info0().invalid_pages == 3);
+    assert(read_is(5, 0xC3) && ppn_of(5) == NAND_PAGES_PER_BLOCK);   /* Block 1의 Page 0 */
+    assert(info0().state == FTL_BLK_CLOSED && info0().write_pointer == 3);
+    assert(info0().valid_pages == 0 && info0().invalid_pages == 3);
 
     /* 2번 연속 실패 → 오류, 기존 데이터·매핑 그대로 */
     program_fails = 2;
     fill(0xD4);
     assert(ftl_write(5, w) == ERR_NAND_PROGRAM_FAIL);
-    assert(read_is(5, 0xC3) && ppn_of(5) == 3);
+    assert(read_is(5, 0xC3) && ppn_of(5) == NAND_PAGES_PER_BLOCK);
 
     /* 타임아웃은 재시도하지 않음 */
     program_res = NAND_ERR_TIMEOUT;

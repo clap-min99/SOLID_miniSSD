@@ -19,6 +19,8 @@ static block_t  blocks[BLOCKS_MAX];
 static uint16_t block_count;  /* chip_count × 24, 0이면 초기화 전 */
 static uint16_t free_count;
 static int16_t  open_idx = -1;
+/* Block별 Program 실패(P-FAIL) 횟수. 부팅 동안 유지되고 Erase해도 줄지 않는다 */
+static uint8_t  prog_fails[BLOCKS_MAX];
 
 solid_err_t ftl_from_nand(nand_result_t r)
 {
@@ -66,6 +68,9 @@ solid_err_t ftl_alloc_init(uint8_t chip_count)
     block_count = 0;   /* 도중에 실패하면 초기화 전 상태로 남긴다 */
     free_count = 0;
     open_idx = -1;
+    for (uint16_t i = 0; i < BLOCKS_MAX; i++) {
+        prog_fails[i] = 0;
+    }
 
     /* BBT가 있으면 그걸 믿고, 없으면(처음 부팅) 공장 마커를 검사해 BBT를 만든다.
      * 데이터를 쓴 Block은 Main[0]이 FF가 아니라서 공장 검사를 다시 하면 BAD로 오판된다 */
@@ -330,6 +335,16 @@ solid_err_t ftl_reclaim_block(uint8_t chip, uint16_t block)
     if (b->valid_pages != 0) {
         return ERR_FTL_VALID_REMAINS;
     }
+    uint16_t i = (uint16_t)(b - blocks);
+    if (prog_fails[i] >= FTL_PROGRAM_FAIL_RETIRE) {
+        /* Program이 여러 번 실패한 Block: 데이터는 다 옮겼으니 지우지 않고 은퇴.
+         * GC에는 Erase 실패와 같은 "FREE가 안 되고 BAD가 됨"으로 알린다 */
+        b->state = FTL_BLK_BAD;
+        if (ftl_bbt_add(chip, block) == SOLID_OK) {
+            (void)ftl_bbt_save();
+        }
+        return ERR_NAND_ERASE_FAIL;
+    }
     nand_result_t r = nand_erase_block(chip, block);
     if (r == NAND_ERR_ERASE_FAIL || r == NAND_ERR_TIMEOUT) {
         b->state = FTL_BLK_BAD;          /* 지워졌는지 모름 → 다시 안 씀 */
@@ -347,6 +362,23 @@ solid_err_t ftl_reclaim_block(uint8_t chip, uint16_t block)
     *b = (block_t){ .state = FTL_BLK_FREE, .erase_count = erases };   /* 비트맵·wp·ECC 횟수 0 */
     free_count++;
     return SOLID_OK;
+}
+
+void ftl_block_note_program_fail(ppn_t ppn)
+{
+    uint16_t i;
+    uint8_t page;
+    if (block_count == 0 || !ppn_to_idx(ppn, &i, &page)) {
+        return;
+    }
+    if (prog_fails[i] < UINT8_MAX) {
+        prog_fails[i]++;
+    }
+    if (i == open_idx) {   /* 더 쓰지 않게 바로 닫는다 (write_pointer는 실제 쓴 데까지 그대로) */
+        /* ponytail: 남은 빈 Page는 GC가 이 Block을 고를 때까지 못 씀. 오래 남으면 Victim 우선순위에 반영 */
+        blocks[i].state = FTL_BLK_CLOSED;
+        open_idx = -1;
+    }
 }
 
 uint8_t ftl_block_note_ecc_corrected(ppn_t ppn)

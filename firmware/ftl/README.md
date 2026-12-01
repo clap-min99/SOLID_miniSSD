@@ -13,6 +13,7 @@ HIL (도재우)          GC (이규현)
 ┌──────────────── FTL ────────────────┐
 │ ftl.c        write / read / GC 이동  │
 │ ftl_alloc.c  Block 상태표, Page 할당 │
+│ ftl_bbt.c    Bad Block 목록 (NAND 저장)│
 │ ftl_map.c    L2P 표 (LPN → PPN)      │
 │ address_mapper.c  PPN ↔ 칩/Block/Page│
 └──────────────────┬──────────────────┘
@@ -30,6 +31,7 @@ HIL (도재우)          GC (이규현)
 | `ftl.h` / `ftl.c` | 펌웨어 진입점·**HIL** | 일반 부팅, 포맷, 체크포인트 저장, 읽기·쓰기, GC 연동 및 ECC 처리 |
 | `ftl_gc.h` | **GC** | Block 상태 타입, `ftl_get_block_info`, `ftl_get_free_block_count`. 나머지 4개(reserve·unreserve·move_one·reclaim) 선언은 `firmware/gc/gc_ftl_if.h` |
 | `ftl_alloc.h` / `ftl_alloc.c` | FTL 내부 | Block 상태표, 빈 Page 할당, valid/invalid 표시, reserve/reclaim(Erase), NAND 오류 → 공통 코드 변환 |
+| `ftl_bbt.h` / `ftl_bbt.c` | FTL 내부 | 영속 Bad Block Table. 칩 0 끝 Block 2개에 2벌 저장, 부팅 때 복원 |
 | `ftl_map.h` / `ftl_map.c` | FTL 내부 | L2P 표 (8,192칸 × 2B = 16KiB). 이 파일만 표를 직접 만진다 |
 | `ftl_checkpoint.h` / `ftl_checkpoint.c` | FTL 내부 | 칩 0의 1015~1008번 후보 중 정상 블록 2개에 L2P와 블록 할당 상태를 교대로 저장 |
 | `address_mapper.h` / `.c` | FTL 내부 (GC는 상수만) | PPN ↔ `{chip, block, page}` 변환, 관리 영역 상수 |
@@ -111,10 +113,10 @@ FREE ──할당──▶ OPEN ──64 Page 다 참──▶ CLOSED ──rese
                                           ▲                    │
                                           └──── unreserve ─────┤
 FREE ◀──────────── reclaim (Erase 성공) ──────────────────────┤
-BAD  ◀──────────── reclaim (Erase 실패·타임아웃) ─────────────┘
+BAD  ◀──────────── reclaim (Erase 실패·타임아웃, Program 2회 실패) ─┘
 ```
 
-- 공장 Bad Block과 시작 시 Erase 실패 Block은 처음부터 BAD → 할당 제외.
+- 공장 Bad Block과 시작 시 Erase 실패 Block은 처음부터 BAD → 할당 제외. BAD가 되면 BBT에 저장해 재부팅 후에도 제외 (아래 Bad Block 관리).
 - OPEN Block은 전체에서 1개. Page는 0번부터 순서대로만 씁니다 (NAND 규칙).
 - 새 Block은 erase 횟수가 가장 적은 FREE Block을 엽니다 (간단한 wear leveling).
 
@@ -122,7 +124,7 @@ BAD  ◀──────────── reclaim (Erase 실패·타임아웃
 
 1. Free Block ≤ 2이면 GC(`gc_collect`)를 반복해 빈 Block을 만든다.
 2. 빈 Page 할당 → Program.
-3. Program 실패면 그 Page는 버리고 다른 Page로 **1회 재시도** (`FTL_PROGRAM_RETRY`). 타임아웃·통신 오류는 재시도 안 함.
+3. Program 실패(P-FAIL)면 그 Block을 닫고 **새 Block에서 1회 재시도** (`FTL_PROGRAM_RETRY`). 타임아웃·통신 오류는 재시도 안 함.
 4. 성공하면 새 Page는 valid, 예전 Page는 invalid, L2P를 새 PPN으로.
 
 **마지막 FREE Block 1개는 GC 전용**(`FTL_GC_RESERVED_BLOCKS`)이라 Host 쓰기는 FREE가 2개 이상일 때만 새 Block을 엽니다. GC가 옮길 자리가 항상 남게 하기 위해서입니다.
@@ -135,6 +137,29 @@ BAD  ◀──────────── reclaim (Erase 실패·타임아웃
 | 정정됨 (1~4bit, Correctable) | `SOLID_OK` + Block별 횟수 +1. 같은 Block에서 **3회 이상**이면 그 Page를 새 Page로 옮겨 씀 (read reclaim, 실패해도 읽기는 성공) |
 | 정정 불가 | `ERR_NAND_ECC_UNCORRECTABLE` |
 | 모름 | `ERR_NAND_IO` |
+
+### Bad Block 관리 (`ftl_bbt.c`)
+
+**저장 위치·형식**
+- 칩 0의 Block 1016~1023 중 정상 Block 2개에 **같은 목록을 1벌씩(사본 2개)** 저장. 관리 영역(0~23) 밖.
+- 목록 전체를 Page 1장(2KiB): `"BBT"`, seq(저장 순서), 개수, (chip, block) 목록, CRC-32.
+- 저장할 때마다 각 Block의 다음 Page에 이어 쓰고, Block이 차면 그 Block만 지우고 처음부터.
+
+**부팅**
+- 후보 8개를 모두 읽어 CRC가 맞는 Page 중 seq가 가장 큰 목록을 쓴다. 깨진 Page는 건너뜀.
+- BBT가 없으면(처음 부팅) 공장 마커를 검사해 만든다. 이후에는 공장 검사를 하지 않는다 — 데이터를 쓴 정상 Block이 Main[0] 검사로 BAD 오판되기 때문.
+
+**BAD가 되는 경우**
+
+| 원인 | 처리 |
+| --- | --- |
+| 공장 Bad Block | 처음 부팅 때 BBT에 기록 |
+| Erase 실패·타임아웃 (부팅 중·GC 회수 중) | 바로 BAD + BBT 저장 |
+| Program 실패 1회 | Block을 닫음. GC 회수 때 평소처럼 지워서 다시 씀 (보호 영역·일시적 문제일 수 있어 한 번 더 기회) |
+| 같은 Block Program 실패 2회 이상 (`FTL_PROGRAM_FAIL_RETIRE`) | GC가 데이터를 옮긴 뒤 지우지 않고 BAD + BBT 저장 (GC에는 `ERR_NAND_ERASE_FAIL`로 알림) |
+| BBT Block 자체의 Program·Erase 실패 | 그 Block도 목록에 넣고 남은 후보로 교체 |
+
+Program 실패 횟수는 RAM에만 있어 재부팅하면 0부터 다시 셉니다.
 
 ### GC Page 이동 (`ftl_gc_move_one`)
 
@@ -160,6 +185,8 @@ BAD  ◀──────────── reclaim (Erase 실패·타임아웃
 | `FTL_FIRST_BLOCK` | 0 | `address_mapper.h` | 관리 영역 시작 Block |
 | `FTL_GC_RESERVED_BLOCKS` | 1 | `ftl_alloc.h` | GC 전용 예비 Block 수 |
 | `FTL_PROGRAM_RETRY` | 1 | `ftl.c` | Program 실패 시 재시도 횟수 |
+| `FTL_PROGRAM_FAIL_RETIRE` | 2 | `ftl_alloc.h` | 같은 Block Program 실패가 이 횟수면 은퇴(BAD) |
+| `FTL_BBT_FIRST_CANDIDATE` / `FTL_BBT_CANDIDATES` | 1023 / 8 | `ftl_bbt.h` | BBT 후보 Block (칩 0, 1023부터 아래로 8개) |
 | `FTL_ECC_RELOCATE_THRESHOLD` | 3 | `ftl.c` | Block당 정정 횟수가 이 값 이상이면 옮겨 씀 |
 | `GC_DEFAULT_FREE_THRESHOLD` | 2 | `../gc/gc.h` | Free ≤ 이 값이면 GC 시작 (GC 담당) |
 
@@ -168,9 +195,10 @@ BAD  ◀──────────── reclaim (Erase 실패·타임아웃
 | 항목 | 크기 |
 | --- | --- |
 | L2P 표 | 16KiB |
-| Block 상태표 (192 Block × 16B) | 3KiB |
+| Block 상태표 (192 Block × 16B) + Program 실패 횟수 | 약 3.2KiB |
 | GC 버퍼 | 2KiB |
-| 합계 | 약 21KiB |
+| BBT (목록 200칸 + Page 버퍼) | 약 2.8KiB |
+| 합계 | 약 24KiB (F429 SRAM 192KiB) |
 
 ---
 
@@ -189,8 +217,11 @@ make test
 | `test_ftl_alloc` | Block 상태표, 할당 순서, Bad Block, GC 예비 Block |
 | `test_ftl` | write/read, 덮어쓰기, Program 재시도, 타임아웃, ECC, 공간 부족 (가짜 NAND) |
 | `test_ftl_gc` | **실제 GC + Mock NAND**: 무작위 덮어쓰기, Erase 실패, 원본 읽기 실패, 상태 규칙, 꽉 찰 때 |
+| `test_ftl_bbt` | 재부팅 후 BAD 유지, Erase 실패 기록, Program 2회 실패 은퇴, 사본 하나 못 읽을 때, BBT Block 교체 |
 
-실물(W25N01GV 1개): `firmware/bringup/ftl_hw` (gitignore, 로컬 전용). 11-23 기준 15개 항목 통과 — GC 8회, Block 8개 회수, Page 6개 이동 후 데이터 전부 일치.
+통합(`tests/integration`, 규현님): 실제 FTL + GC + Mock NAND로 무작위 덮어쓰기 10만 번, WAF, 실패 주입.
+
+실물(W25N01GV 1개, F411RE): `firmware/bringup/ftl_hw` (gitignore, 로컬 전용). 11-23 GC 15개 항목 통과, 11-25 지우기 없이 재부팅 후 BBT 유지 17개 통과. F429ZI 실물은 아직.
 
 재부팅 검증은 `tests/nand/4.ftl_integration`의 두 빌드를 사용합니다. ST-LINK 가상 COM 포트를 **115200 baud, 8N1**로 열고 아래 순서로 확인합니다.
 
@@ -204,8 +235,8 @@ make test
 
 | 항목 | 현재 | 계획 |
 | --- | --- | --- |
-| 쓰기 중 리셋 복구 | 마지막 체크포인트 이후 쓰기가 시작된 경우 부팅 중단 | 저널 또는 Spare 영역 기반 복구 |
-| Jetson FLUSH | 펌웨어 내부 `ftl_flush()` 사용 가능 | HIL·Host 프로토콜 연동 |
+| 매핑 영속화 | 전원을 켤 때마다 관리 영역을 Erase(포맷). L2P는 RAM에만 있음 (BBT만 영속) | Checkpoint / Spare 영역 |
+| BBT 백업 | NAND를 통째로 지우면 BBT도 사라짐 | STM32 내부 Flash에 백업 (11-30 결정, 링커 협의 중) |
 | TRIM | 없음 | FTL-08 |
 | PPN → LPN 찾기 | 옮길 때마다 L2P 8,192칸 검색 | 느리면 Victim마다 1회 검색한 목록으로 |
 | UNMAPPED 읽기 | `ERR_FTL_UNMAPPED` (임시) | HIL·Host와 0 채우기 여부 결정 |
