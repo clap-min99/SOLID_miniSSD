@@ -162,7 +162,7 @@ static void test_sequential_fill(void)
 {
     printf("[1] 순차 쓰기 8192 LPN\n");
     setup(8, 1);
-    CHECK(ftl_init(8) == SOLID_OK, "ftl_init");
+    CHECK(ftl_format(8) == SOLID_OK, "ftl_format");
     CHECK(ftl_get_free_block_count() == 192, "초기 FREE %u", (unsigned)ftl_get_free_block_count());
     start_stats();
     uint32_t err = 0;
@@ -171,8 +171,9 @@ static void test_sequential_fill(void)
     CHECK(verify_all() == 0, "읽기 불일치");
     mock_nand_stats_t st;
     mock_nand_get_stats(&st);
-    CHECK(st.program_ok == host_writes, "NAND Program %u != Host 쓰기 %u", (unsigned)st.program_ok,
-          (unsigned)host_writes);
+    /* 첫 쓰기에서는 현재 체크포인트에 변경 시작 표시도 기록한다. */
+    CHECK(st.program_ok == host_writes + 1U, "NAND Program %u != Host 쓰기 %u + 메타데이터 1",
+          (unsigned)st.program_ok, (unsigned)host_writes);
     CHECK(mock_nand_violations() == 0, "NAND 규칙 위반 %u", (unsigned)mock_nand_violations());
     CHECK(ftl_get_free_block_count() == 192 - 128, "FREE %u (128 Block 사용 기대)",
           (unsigned)ftl_get_free_block_count());
@@ -180,6 +181,12 @@ static void test_sequential_fill(void)
     check_victim(8, "seq");   /* 덮어쓰기 없음 → invalid 0 → 후보 없음 */
     printf("    Host %u / NAND %u → WAF %.2f, 모의 시간 %.2f s\n", (unsigned)host_writes,
            (unsigned)st.program_ok, (double)st.program_ok / host_writes, st.sim_time_us / 1e6);
+    CHECK(ftl_flush() == SOLID_OK, "8-chip flush");
+    mock_nand_clear_stats();
+    CHECK(ftl_init(8) == SOLID_OK, "8-chip boot");
+    mock_nand_get_stats(&st);
+    CHECK(st.program_calls == 0 && st.erase_calls == 0, "일반 부팅 중 NAND Program/Erase 발생");
+    CHECK(verify_all() == 0, "8-chip boot 데이터 불일치");
 }
 
 /* Host 쓰기 1번 동안의 NAND 작업 수 (가장 오래 걸린 것 기록) */
@@ -206,7 +213,7 @@ static double est_ms(cost_t c)
 static void test_waf(uint16_t range, uint32_t writes, uint32_t seed)
 {
     setup(8, seed);
-    CHECK(ftl_init(8) == SOLID_OK, "ftl_init");
+    CHECK(ftl_format(8) == SOLID_OK, "ftl_format");
     for (uint16_t lpn = 0; lpn < range; lpn++) CHECK(host_write(lpn) == SOLID_OK, "채우기 LPN %u", lpn);
 
     gc_stats_t g0, g1;
@@ -269,7 +276,7 @@ static void test_program_fail(void)
 {
     printf("[3] Program 실패 주입\n");
     setup(8, 3);
-    CHECK(ftl_init(8) == SOLID_OK, "ftl_init");
+    CHECK(ftl_format(8) == SOLID_OK, "ftl_format");
     for (uint16_t lpn = 0; lpn < 10; lpn++) host_write(lpn);
 
     /* 한 번 실패 → 재시도 성공 */
@@ -298,7 +305,7 @@ static void test_ecc_read_reclaim(void)
 {
     printf("[4] ECC 정정 3회 → read reclaim\n");
     setup(8, 4);
-    CHECK(ftl_init(8) == SOLID_OK, "ftl_init");
+    CHECK(ftl_format(8) == SOLID_OK, "ftl_format");
     for (uint16_t lpn = 0; lpn < 64; lpn++) host_write(lpn);   /* chip0 block0 꽉 참 */
     start_stats();
     mock_nand_inject_ecc_corrected(0, 0, 3);
@@ -325,7 +332,7 @@ static void test_bad_block_and_two_chips(void)
     setup(2, 5);
     mock_nand_mark_factory_bad(0, 3);
     mock_nand_mark_factory_bad(1, 0);
-    CHECK(ftl_init(2) == SOLID_OK, "ftl_init");
+    CHECK(ftl_format(2) == SOLID_OK, "ftl_format");
     CHECK(ftl_get_free_block_count() == 46, "FREE %u (48-2 기대)", (unsigned)ftl_get_free_block_count());
     ftl_block_info_t bi;
     CHECK(ftl_get_block_info(0, 3, &bi) == SOLID_OK && bi.state == FTL_BLK_BAD, "chip0 block3 BAD");
@@ -350,7 +357,7 @@ static void test_full(void)
 {
     printf("[6] 유효 데이터로 꽉 채우기 (칩 2개)\n");
     setup(2, 6);
-    CHECK(ftl_init(2) == SOLID_OK, "ftl_init");
+    CHECK(ftl_format(2) == SOLID_OK, "ftl_format");
     solid_err_t e = SOLID_OK;
     uint16_t lpn = 0;
     while (lpn < LPN_N && (e = host_write(lpn)) == SOLID_OK) lpn++;
@@ -368,7 +375,7 @@ static void test_full(void)
 static void test_fault_storm(uint32_t seed)
 {
     setup(2, seed);
-    CHECK(ftl_init(2) == SOLID_OK, "ftl_init");
+    CHECK(ftl_format(2) == SOLID_OK, "ftl_format");
     for (uint16_t lpn = 0; lpn < 1500; lpn++) host_write(lpn);
     uint32_t err = 0, unexpected = 0;
     for (uint32_t n = 1; n <= 20000; n++) {

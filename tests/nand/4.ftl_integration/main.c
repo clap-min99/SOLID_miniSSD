@@ -6,13 +6,23 @@
 #include "gc.h"
 #endif
 
+#ifndef TEST_BOOT
 static uint8_t written[NAND_PAGE_SIZE];
+#endif
 static uint8_t received[NAND_PAGE_SIZE];
 
 static void print_hex16(uint16_t value)
 {
     uart_hex((uint8_t)(value >> 8));
     uart_hex((uint8_t)value);
+}
+
+static void log_step(const char *status, const char *step)
+{
+    uart_puts(status);
+    uart_puts(" ");
+    uart_puts(step);
+    uart_puts("\r\n");
 }
 
 static bool check_result(const char *step, bool success, uint16_t result, uint16_t address)
@@ -30,24 +40,47 @@ static bool check_result(const char *step, bool success, uint16_t result, uint16
     return false;
 }
 
+static bool check_stage(const char *step, uint16_t result, uint16_t address)
+{
+    if (!check_result(step, result == 0, result, address))
+        return false;
+
+    log_step("PASS", step);
+    return true;
+}
+
 static bool init_storage(void)
 {
     const uint8_t chip = 0;
+    log_step("START", "NAND INIT");
     nand_result_t result = nand_init();
-    if (!check_result("NAND INIT", result == NAND_OK, result, chip))
+    if (!check_stage("NAND INIT", result, chip))
         return false;
 
+    log_step("START", "NAND PROBE");
     result = nand_probe(chip);
-    if (!check_result("NAND PROBE", result == NAND_OK, result, chip))
+    if (!check_stage("NAND PROBE", result, chip))
         return false;
 
-    result = nand_unlock_blocks(chip);
-    if (!check_result("NAND UNLOCK", result == NAND_OK, result, chip))
-        return false;
-
-    // This test boots from a scratch NAND. ftl_init() erases its managed area.
+#ifdef TEST_BOOT
+    log_step("START", "FTL BOOT");
     solid_err_t error = ftl_init(1);
-    return check_result("FTL INIT", error == SOLID_OK, error, chip);
+    if (error == ERR_FTL_NO_META)
+        uart_puts("FTL BOOT: NO CHECKPOINT\r\n");
+    if (error == ERR_FTL_META_CORRUPT)
+        uart_puts("FTL BOOT: CHECKPOINT INVALID OR INCOMPLETE\r\n");
+    return check_stage("FTL BOOT", error, chip);
+#else
+    log_step("START", "NAND UNLOCK");
+    result = nand_unlock_blocks(chip);
+    if (!check_stage("NAND UNLOCK", result, chip))
+        return false;
+
+    // 데이터 관리 영역을 포맷하므로 테스트용 NAND에서만 실행한다.
+    log_step("START", "FTL FORMAT (ERASE MANAGED DATA)");
+    solid_err_t error = ftl_format(1);
+    return check_stage("FTL FORMAT", error, chip);
+#endif
 }
 
 static uint8_t test_byte(uint16_t lpn, uint16_t generation, uint16_t offset)
@@ -55,6 +88,7 @@ static uint8_t test_byte(uint16_t lpn, uint16_t generation, uint16_t offset)
     return (uint8_t)(0xA5U + 3U * lpn + generation + (offset ^ (offset >> 8)));
 }
 
+#ifndef TEST_BOOT
 static bool write_pattern(uint16_t lpn, uint16_t generation)
 {
     for (uint16_t offset = 0; offset < NAND_PAGE_SIZE; ++offset)
@@ -63,6 +97,7 @@ static bool write_pattern(uint16_t lpn, uint16_t generation)
     solid_err_t error = ftl_write(lpn, written);
     return check_result("FTL WRITE LPN", error == SOLID_OK, error, lpn);
 }
+#endif
 
 static bool verify_pattern(uint16_t lpn, uint16_t generation)
 {
@@ -138,14 +173,35 @@ static bool run_check(void)
     uart_puts("FAIL GC NO BLOCKS RECLAIMED\r\n");
     return false;
 }
+#elif defined(TEST_BOOT)
+static bool run_check(void)
+{
+    log_step("START", "VERIFY RESTORED LPN=0x0000");
+    if (!verify_pattern(0, 1))
+        return false;
+
+    uart_puts("PASS FTL BOOT RESTORED DATA\r\n");
+    return true;
+}
 #else
 static bool run_check(void)
 {
-    if (!write_pattern(0, 0) || !verify_pattern(0, 0) ||
-        !write_pattern(0, 1) || !verify_pattern(0, 1))
+    log_step("START", "FTL WRITE AND VERIFY LPN=0x0000");
+    if (!write_pattern(0, 0) || !verify_pattern(0, 0))
+        return false;
+    log_step("PASS", "FTL WRITE AND VERIFY");
+
+    log_step("START", "FTL OVERWRITE AND VERIFY LPN=0x0000");
+    if (!write_pattern(0, 1) || !verify_pattern(0, 1))
+        return false;
+    log_step("PASS", "FTL OVERWRITE AND VERIFY");
+
+    log_step("START", "FTL FLUSH");
+    solid_err_t error = ftl_flush();
+    if (!check_stage("FTL FLUSH", error, 0))
         return false;
 
-    uart_puts("PASS FTL WRITE READ OVERWRITE bytes=2048\r\n");
+    uart_puts("PASS FTL WRITE READ OVERWRITE FLUSH bytes=2048\r\n");
     return true;
 }
 #endif
@@ -155,12 +211,13 @@ int main(void)
     uart_init();
 #ifdef TEST_GC
     uart_puts("FTL GC CHECK chip=0\r\n");
+#elif defined(TEST_BOOT)
+    uart_puts("FTL BOOT CHECK chip=0\r\n");
 #else
     uart_puts("FTL SMOKE CHECK chip=0\r\n");
 #endif
     if (!init_storage())
         return 1;
 
-    uart_puts("PASS FTL INIT\r\n");
     return run_check() ? 0 : 1;
 }

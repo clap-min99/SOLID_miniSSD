@@ -25,7 +25,7 @@ build/test_ftl_alloc: test_ftl_alloc.c $(ALLOC_SRC) $(HEADERS) | build
 	$(CC) $(CFLAGS) test_ftl_alloc.c $(ALLOC_SRC) -o $@
 
 # 가짜 NAND(메모리 배열)는 test_ftl.c 안에 있음
-FTL_ALL = $(FTL_SRC) $(ROOT)/firmware/ftl/ftl_alloc.c $(ROOT)/firmware/ftl/ftl_bbt.c $(ROOT)/firmware/ftl/ftl.c $(ROOT)/firmware/gc/gc.c
+FTL_ALL = $(FTL_SRC) $(ROOT)/firmware/ftl/ftl_alloc.c $(ROOT)/firmware/ftl/ftl_bbt.c $(ROOT)/firmware/ftl/ftl_checkpoint.c $(ROOT)/firmware/ftl/ftl.c $(ROOT)/firmware/gc/gc.c
 build/test_ftl: test_ftl.c $(FTL_ALL) $(HEADERS) | build
 	$(CC) $(CFLAGS) test_ftl.c $(FTL_ALL) -o $@
 

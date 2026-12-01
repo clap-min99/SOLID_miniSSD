@@ -6,15 +6,15 @@
 #include "ftl_bbt.h"
 #include "ftl_map.h"
 
-/* ---- 가짜 NAND: 칩 1개 관리 영역(24 Block) + BBT 후보 Block을 메모리에 둔다 ---- */
-#define FAKE_BLOCKS (FTL_ACTIVE_BLOCKS_PER_CHIP + FTL_BBT_CANDIDATES)
-/* 관리 영역은 그대로, BBT 후보(1023, 1022, ...)는 뒤 칸에 */
+/* 관리 영역과 고주소의 BBT·체크포인트 예약 블록을 메모리에 둔다. */
+#define METADATA_BLOCKS (FTL_BBT_CANDIDATES + 8U)
+#define FAKE_BLOCKS (FTL_ACTIVE_BLOCKS_PER_CHIP + METADATA_BLOCKS)
 static uint16_t slot(uint16_t block)
 {
     if (block < FTL_ACTIVE_BLOCKS_PER_CHIP) {
         return block;
     }
-    assert(block > FTL_BBT_FIRST_CANDIDATE - FTL_BBT_CANDIDATES && block <= FTL_BBT_FIRST_CANDIDATE);
+    assert(block > FTL_BBT_FIRST_CANDIDATE - METADATA_BLOCKS && block <= FTL_BBT_FIRST_CANDIDATE);
     return (uint16_t)(FTL_ACTIVE_BLOCKS_PER_CHIP + FTL_BBT_FIRST_CANDIDATE - block);
 }
 static uint8_t       store[FAKE_BLOCKS][NAND_PAGES_PER_BLOCK][NAND_PAGE_SIZE];
@@ -96,7 +96,7 @@ int main(void)
     /* 초기화 전 */
     assert(ftl_read(0, r) == ERR_FTL_NOT_READY);
     assert(ftl_write(0, w) == ERR_FTL_NOT_READY);
-    assert(ftl_init(1) == SOLID_OK);
+    assert(ftl_format(1) == SOLID_OK);
 
     /* 입력 검사, 쓴 적 없는 LPN */
     assert(ftl_read(5, r) == ERR_FTL_UNMAPPED);

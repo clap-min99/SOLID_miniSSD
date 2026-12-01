@@ -1,5 +1,6 @@
 #include "ftl_bbt.h"
 #include "ftl_alloc.h"
+#include "ftl_metadata.h"
 
 /*
  * BBT Page 형식 (2,048B, 리틀 엔디언)
@@ -26,27 +27,12 @@ static uint8_t     next_page;    /* cur에서 다음에 쓸 Page. 64면 다음 �
 static uint32_t    seq;
 static uint8_t     page[NAND_PAGE_SIZE];
 
-static uint32_t crc32(const uint8_t *p, uint32_t n)
-{
-    uint32_t c = 0xFFFFFFFFU;
-    while (n--) {
-        c ^= *p++;
-        for (int k = 0; k < 8; k++) {
-            c = (c >> 1) ^ (0xEDB88320U & (0U - (c & 1U)));
-        }
-    }
-    return ~c;
-}
-
-static uint32_t get32(const uint8_t *p) { return p[0] | p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
-static void     put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
-
 /* page[]가 올바른 BBT면 true */
 static bool page_valid(void)
 {
     uint16_t n = (uint16_t)(page[8] | page[9] << 8);
     return page[0] == 0xFF && page[1] == 'B' && page[2] == 'B' && page[3] == 'T' &&
-           n <= FTL_BBT_MAX_ENTRIES && get32(page + CRC_OFF) == crc32(page, CRC_OFF);
+           n <= FTL_BBT_MAX_ENTRIES && ftl_meta_get32(page + CRC_OFF) == ftl_meta_crc32(page, CRC_OFF);
 }
 
 static solid_err_t find_blocks(void)
@@ -93,7 +79,7 @@ solid_err_t ftl_bbt_load(bool *found)
                 break;          /* 순서대로 쓰므로 첫 빈(또는 깨진) Page가 끝 */
             }
             last[k] = (uint8_t)(p + 1);
-            uint32_t s = get32(page + 4);
+            uint32_t s = ftl_meta_get32(page + 4);
             if (best_blk < 0 || s > seq) {
                 seq = s;
                 best_blk = k;
@@ -158,7 +144,7 @@ solid_err_t ftl_bbt_save(void)
     }
     seq++;
     page[1] = 'B'; page[2] = 'B'; page[3] = 'T';
-    put32(page + 4, seq);
+    ftl_meta_put32(page + 4, seq);
     page[8] = (uint8_t)count;
     page[9] = (uint8_t)(count >> 8);
     for (uint16_t i = 0; i < count; i++) {
@@ -167,7 +153,7 @@ solid_err_t ftl_bbt_save(void)
         q[1] = (uint8_t)entries[i].block;
         q[2] = (uint8_t)(entries[i].block >> 8);
     }
-    put32(page + CRC_OFF, crc32(page, CRC_OFF));
+    ftl_meta_put32(page + CRC_OFF, ftl_meta_crc32(page, CRC_OFF));
 
     /* Program 실패면 반대쪽 Block으로 넘어가 한 번 더. 최신 목록이 있는 Block은 넘어가기 전까지 안 지운다 */
     for (int attempt = 0; attempt < 2; attempt++) {

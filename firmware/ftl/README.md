@@ -27,10 +27,11 @@ HIL (도재우)          GC (이규현)
 
 | 파일 | 누가 include | 내용 |
 | --- | --- | --- |
-| `ftl.h` / `ftl.c` | **HIL** | `ftl_init`, `ftl_write`, `ftl_read`. GC 실행 시점 판단, GC Page 이동(`ftl_gc_move_one`), Correctable ECC 처리 |
+| `ftl.h` / `ftl.c` | 펌웨어 진입점·**HIL** | 일반 부팅, 포맷, 체크포인트 저장, 읽기·쓰기, GC 연동 및 ECC 처리 |
 | `ftl_gc.h` | **GC** | Block 상태 타입, `ftl_get_block_info`, `ftl_get_free_block_count`. 나머지 4개(reserve·unreserve·move_one·reclaim) 선언은 `firmware/gc/gc_ftl_if.h` |
 | `ftl_alloc.h` / `ftl_alloc.c` | FTL 내부 | Block 상태표, 빈 Page 할당, valid/invalid 표시, reserve/reclaim(Erase), NAND 오류 → 공통 코드 변환 |
 | `ftl_map.h` / `ftl_map.c` | FTL 내부 | L2P 표 (8,192칸 × 2B = 16KiB). 이 파일만 표를 직접 만진다 |
+| `ftl_checkpoint.h` / `ftl_checkpoint.c` | FTL 내부 | 칩 0의 1015~1008번 후보 중 정상 블록 2개에 L2P와 블록 할당 상태를 교대로 저장 |
 | `address_mapper.h` / `.c` | FTL 내부 (GC는 상수만) | PPN ↔ `{chip, block, page}` 변환, 관리 영역 상수 |
 | `../common/solid_types.h` | 전체 | 공통 오류 코드 `solid_err_t` (`SOLID_OK`, `ERR_FTL_*`, `ERR_GC_*`, `ERR_NAND_*`) |
 
@@ -38,28 +39,28 @@ HIL (도재우)          GC (이규현)
 
 ## 2. 사용 방법
 
-### 2-1. HIL에서 (ftl.h)
+### 2-1. 포맷, 일반 부팅, 읽기·쓰기
 
 ```c
 #include "ftl.h"
 
-nand_init();                      /* NAND 드라이버 먼저 (쓰기 보호 해제 포함) */
-solid_err_t e = ftl_init(1);      /* 연결된 NAND 수. 관리 영역 Erase + GC 초기화 */
-
-uint8_t buf[NAND_PAGE_SIZE];      /* 항상 2KiB */
-e = ftl_write(lpn, buf);          /* 필요하면 이 안에서 GC가 먼저 돈다 */
-e = ftl_read(lpn, buf);
+/* nand_init()과 칩별 nand_probe(), nand_unlock_blocks()가 성공한 뒤 호출 */
+solid_err_t e = ftl_init(1);      /* 일반 부팅. NAND 읽기로만 복원 */
+/* 명시적으로 포맷할 때는 ftl_format(1)을 호출 */
+/* 쓰기 작업을 마친 뒤 ftl_flush() 성공을 확인하고 리셋 */
 ```
 
 | 함수 | 성공 | 대표 실패 |
 | --- | --- | --- |
-| `ftl_init(chip_count)` | `SOLID_OK` | `ERR_FTL_INVALID_ARG`(0 또는 8 초과), NAND 오류 |
+| `ftl_init(chip_count)` | BBT·L2P·블록 상태 복원 | `ERR_FTL_NO_META`(체크포인트 없음), `ERR_FTL_META_CORRUPT`(손상·미완료·칩 수 불일치) |
+| `ftl_format(chip_count)` | 정상 데이터 블록 소거 및 빈 체크포인트 저장 | NAND 오류, `ERR_FTL_NO_SPACE`(체크포인트 블록 부족) |
+| `ftl_flush()` | 현재 상태 저장 | `ERR_FTL_NOT_READY`, NAND 오류 |
 | `ftl_write(lpn, buf)` | `SOLID_OK` | `ERR_FTL_RANGE`(LPN ≥ 8192), `ERR_FTL_NO_SPACE`(GC를 해도 빈 곳 없음), `ERR_NAND_PROGRAM_FAIL`(재시도 후에도 실패), `ERR_NAND_TIMEOUT` 등 |
 | `ftl_read(lpn, buf)` | `SOLID_OK` | `ERR_FTL_UNMAPPED`(쓴 적 없는 LPN), `ERR_NAND_ECC_UNCORRECTABLE`, `ERR_NAND_IO` |
 | `ftl_get_ecc_corrected_count()` | 정정된 읽기 누적 횟수 | 통계·발표용 |
 
-- 실패하면 기존 데이터와 매핑은 그대로 남습니다.
-- 초기화 전 호출은 `ERR_FTL_NOT_READY`, `buf == NULL`은 `ERR_FTL_INVALID_ARG`.
+- 쓰기가 시작되면 현재 체크포인트에 변경 시작을 표시합니다. 쓰기 후 `ftl_flush()`를 마치지 못한 상태에서 리셋하면 `ERR_FTL_META_CORRUPT`로 부팅을 중단합니다. 일반 부팅 중 오류가 발생하면 자동 포맷 없이 호출자에게 반환합니다.
+- 초기화 전 읽기·쓰기는 `ERR_FTL_NOT_READY`, `buf == NULL`은 `ERR_FTL_INVALID_ARG`입니다.
 - 코드 전체 의미와 Host까지 가는지 여부: `docs/ftl-agreement.md` 4-2.
 
 ### 2-2. GC에서 (ftl_gc.h + gc_ftl_if.h)
@@ -191,13 +192,20 @@ make test
 
 실물(W25N01GV 1개): `firmware/bringup/ftl_hw` (gitignore, 로컬 전용). 11-23 기준 15개 항목 통과 — GC 8회, Block 8개 회수, Page 6개 이동 후 데이터 전부 일치.
 
+재부팅 검증은 `tests/nand/4.ftl_integration`의 두 빌드를 사용합니다. ST-LINK 가상 COM 포트를 **115200 baud, 8N1**로 열고 아래 순서로 확인합니다.
+
+1. 테스트용 NAND를 연결하고 `ftl_smoke.elf`를 실행합니다. 이 빌드는 관리 영역을 소거합니다. UART에서 `PASS FTL FORMAT`, `PASS FTL FLUSH`를 확인합니다.
+2. 같은 NAND를 연결한 채 `ftl_boot_check.elf`를 올리고 리셋합니다. UART의 `PASS FTL BOOT RESTORED DATA`는 재부팅 전에 덮어쓴 2KiB가 일치한다는 뜻입니다.
+3. 실패 시 마지막 `START`로 진입한 단계를 확인합니다. `FAIL` 줄은 칩 번호 또는 LPN과 오류 코드를 출력합니다. 체크포인트가 없으면 `NO CHECKPOINT`, 손상됐거나 마지막 저장이 미완료 상태면 `CHECKPOINT INVALID OR INCOMPLETE`를 출력합니다.
+
 ---
 
 ## 7. 아직 안 된 것
 
 | 항목 | 현재 | 계획 |
 | --- | --- | --- |
-| 영속화 | 전원을 켤 때마다 관리 영역을 Erase(포맷). 매핑은 RAM에만 있음 | Checkpoint / Spare 영역 |
+| 쓰기 중 리셋 복구 | 마지막 체크포인트 이후 쓰기가 시작된 경우 부팅 중단 | 저널 또는 Spare 영역 기반 복구 |
+| Jetson FLUSH | 펌웨어 내부 `ftl_flush()` 사용 가능 | HIL·Host 프로토콜 연동 |
 | TRIM | 없음 | FTL-08 |
 | PPN → LPN 찾기 | 옮길 때마다 L2P 8,192칸 검색 | 느리면 Victim마다 1회 검색한 목록으로 |
 | UNMAPPED 읽기 | `ERR_FTL_UNMAPPED` (임시) | HIL·Host와 0 채우기 여부 결정 |

@@ -1,5 +1,7 @@
 #include "ftl_alloc.h"
 #include "ftl_bbt.h"
+#include "ftl_checkpoint.h"
+#include "ftl_metadata.h"
 #include "gc_ftl_if.h"
 
 #define BLOCKS_MAX (NAND_MAX_CHIPS * FTL_ACTIVE_BLOCKS_PER_CHIP)  /* 192 */
@@ -116,6 +118,47 @@ solid_err_t ftl_alloc_init(uint8_t chip_count)
         return e;
     }
     block_count = n;
+    return SOLID_OK;
+}
+
+solid_err_t ftl_alloc_restore(uint8_t chip_count, const uint8_t *records)
+{
+    block_count = 0;
+    free_count = 0;
+    open_idx = -1;
+
+    bool have_bbt;
+    solid_err_t result = ftl_bbt_load(&have_bbt);
+    if (result != SOLID_OK || !have_bbt) {
+        return result != SOLID_OK ? result : ERR_FTL_META_CORRUPT;
+    }
+
+    uint16_t count = (uint16_t)(chip_count * FTL_ACTIVE_BLOCKS_PER_CHIP);
+    for (uint16_t i = 0; i < count; ++i, records += FTL_CHECKPOINT_BLOCK_BYTES) {
+        uint8_t pointer = records[0];
+        uint8_t chip = (uint8_t)(i / FTL_ACTIVE_BLOCKS_PER_CHIP);
+        uint16_t block = (uint16_t)(FTL_FIRST_BLOCK + i % FTL_ACTIVE_BLOCKS_PER_CHIP);
+        block_t *entry = &blocks[i];
+        *entry = (block_t){ .erase_count = ftl_meta_get32(records + 1) };
+        if (pointer == FTL_CHECKPOINT_BAD_BLOCK) {
+            entry->state = FTL_BLK_BAD;
+        } else if (pointer > NAND_PAGES_PER_BLOCK || ftl_bbt_is_bad(chip, block)) {
+            return ERR_FTL_META_CORRUPT;
+        } else if (pointer == 0) {
+            entry->state = FTL_BLK_FREE;
+            ++free_count;
+        } else if (pointer == NAND_PAGES_PER_BLOCK) {
+            entry->state = FTL_BLK_CLOSED;
+        } else {
+            if (open_idx >= 0) {
+                return ERR_FTL_META_CORRUPT;
+            }
+            entry->state = FTL_BLK_OPEN;
+            open_idx = (int16_t)i;
+        }
+        entry->write_pointer = pointer == FTL_CHECKPOINT_BAD_BLOCK ? 0 : pointer;
+    }
+    block_count = count;
     return SOLID_OK;
 }
 

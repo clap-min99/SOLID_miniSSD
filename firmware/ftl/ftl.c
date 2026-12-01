@@ -1,5 +1,6 @@
 #include "ftl.h"
 #include "ftl_alloc.h"
+#include "ftl_checkpoint.h"
 #include "ftl_map.h"
 #include "gc.h"
 
@@ -10,6 +11,7 @@
 #define FTL_ECC_RELOCATE_THRESHOLD 3U
 
 static bool ready;
+static uint8_t active_chips;
 static uint32_t ecc_corrected;   /* 칩이 비트 오류를 고쳐서 돌려준 읽기 횟수 */
 static uint8_t gc_buf[NAND_PAGE_SIZE];   /* GC 이동 전용 (HIL 버퍼와 분리, 11-20 합의) */
 
@@ -18,12 +20,26 @@ uint32_t ftl_get_ecc_corrected_count(void)
     return ecc_corrected;
 }
 
-solid_err_t ftl_init(uint8_t chip_count)
+static solid_err_t start(uint8_t chip_count, bool format)
 {
+    if (chip_count == 0 || chip_count > NAND_MAX_CHIPS) {
+        return ERR_FTL_INVALID_ARG;
+    }
     ready = false;
     ecc_corrected = 0;
     ftl_map_init();
-    solid_err_t e = ftl_alloc_init(chip_count);
+    solid_err_t e;
+    if (format) {
+        e = ftl_checkpoint_clear();
+        if (e == SOLID_OK) {
+            e = ftl_alloc_init(chip_count);
+        }
+        if (e == SOLID_OK) {
+            e = ftl_checkpoint_save(chip_count);
+        }
+    } else {
+        e = ftl_checkpoint_restore(chip_count);
+    }
     if (e != SOLID_OK) {
         return e;
     }
@@ -32,8 +48,42 @@ solid_err_t ftl_init(uint8_t chip_count)
     if (gc_init(&cfg) != SOLID_OK) {
         return ERR_FTL_INTERNAL;
     }
+    active_chips = chip_count;
     ready = true;
     return SOLID_OK;
+}
+
+solid_err_t ftl_init(uint8_t chip_count)
+{
+    return start(chip_count, false);
+}
+
+solid_err_t ftl_format(uint8_t chip_count)
+{
+    return start(chip_count, true);
+}
+
+solid_err_t ftl_flush(void)
+{
+    if (!ready) {
+        return ERR_FTL_NOT_READY;
+    }
+    solid_err_t result = ftl_checkpoint_save(active_chips);
+    if (result != SOLID_OK) {
+        /* 오류가 반환돼도 완료 표시가 실제 NAND에 기록됐을 수 있다. */
+        ready = false;
+    }
+    return result;
+}
+
+static solid_err_t begin_update(void)
+{
+    solid_err_t result = ftl_checkpoint_begin_update();
+    if (result != SOLID_OK) {
+        /* 타임아웃이어도 변경 표시 Page가 이미 Program됐을 수 있다. */
+        ready = false;
+    }
+    return result;
 }
 
 /* 새 Page 하나에 buf를 Program하고, 성공하면 lpn을 그쪽으로 옮긴다 (old는 무효).
@@ -103,7 +153,11 @@ solid_err_t ftl_write(uint16_t lpn, const uint8_t *buf)
     if (lpn >= FTL_LOGICAL_PAGE_COUNT) {
         return ERR_FTL_RANGE;
     }
-    solid_err_t e = make_room();
+    solid_err_t e = begin_update();
+    if (e != SOLID_OK) {
+        return e;
+    }
+    e = make_room();
     if (e != SOLID_OK) {
         return e;
     }
@@ -131,6 +185,11 @@ solid_err_t ftl_gc_move_one(uint8_t chip, uint16_t block, bool *moved)
         return ERR_FTL_NOT_READY;
     }
     solid_err_t e = ftl_victim_next_valid(chip, block, &src);
+    if (e != SOLID_OK) {
+        return e;
+    }
+    /* 유효 Page가 없는 블록도 이 호출 뒤 GC가 지울 수 있으므로 먼저 변경을 표시한다. */
+    e = begin_update();
     if (e != SOLID_OK || src == INVALID_PPN) {
         return e;   /* 남은 유효 Page 없음이면 SOLID_OK + moved=false */
     }
