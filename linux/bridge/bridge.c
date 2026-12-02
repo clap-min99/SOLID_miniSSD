@@ -21,6 +21,9 @@ _Static_assert(SSD_LBA_SIZE == SOLID_IPC_BLOCK_BYTES, "block size mismatch");
 _Static_assert(SSD_OP_READ == SOLID_IPC_OP_READ &&
                SSD_OP_WRITE == SOLID_IPC_OP_WRITE, "opcode mismatch");
 
+/* Keep in sync with TCP_READ_MAX_BLOCKS in the STM32 TCP handler. */
+#define TCP_READ_MAX_BLOCKS 4U
+
 static uint16_t get_le16(const uint8_t *p)
 {
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
@@ -144,17 +147,21 @@ static int stream_transfer(int fd, uint8_t *data, size_t size, int sending,
     return 0;
 }
 
-static int transfer_block(int fd, int tcp, uint8_t op, uint16_t cid,
-                          uint64_t lba, uint8_t *data, int64_t deadline)
+static int transfer_blocks(int fd, int tcp, uint8_t op, uint16_t cid,
+                           uint64_t lba, uint16_t blocks, uint8_t *data,
+                           int64_t deadline)
 {
     uint8_t command[SSD_CMD_HEADER_SIZE] = {op, (uint8_t)cid, (uint8_t)(cid >> 8)};
     uint8_t completion[SSD_CPL_HEADER_SIZE];
+    const uint16_t nlb = blocks - 1U;
+    const size_t data_size = (size_t)blocks * SSD_LBA_SIZE;
 
     for (unsigned int i = 0; i < 8; ++i)
         command[3 + i] = (uint8_t)(lba >> (i * 8U));
-    /* nlb stays zero: each command processes one logical block. */
+    command[11] = (uint8_t)nlb;
+    command[12] = (uint8_t)(nlb >> 8);
     if (stream_transfer(fd, command, sizeof(command), 1, tcp, deadline) < 0 ||
-        (op == SSD_OP_WRITE && stream_transfer(fd, data, SSD_LBA_SIZE, 1, tcp, deadline) < 0) ||
+        (op == SSD_OP_WRITE && stream_transfer(fd, data, data_size, 1, tcp, deadline) < 0) ||
         stream_transfer(fd, completion, sizeof(completion), 0, tcp, deadline) < 0)
         return -1;
 
@@ -165,7 +172,7 @@ static int transfer_block(int fd, int tcp, uint8_t op, uint16_t cid,
     uint16_t status = get_le16(completion + 2);
     if (status != SOLID_OK)
         return status;
-    if (op == SSD_OP_READ && stream_transfer(fd, data, SSD_LBA_SIZE, 0, tcp, deadline) < 0)
+    if (op == SSD_OP_READ && stream_transfer(fd, data, data_size, 0, tcp, deadline) < 0)
         return -1;
     return 0;
 }
@@ -202,21 +209,28 @@ static int serve_requests(int uart, const struct sockaddr_in *peer, int control)
 
             status = now < 0 ? -1 : 0;
             const int64_t deadline = now + SOLID_IPC_TIMEOUT_MS - 2000;
-            for (uint32_t offset = 0; status == 0 && offset < length; offset += SSD_LBA_SIZE) {
-                /* The STM32 test firmware accepts one command per TCP connection. */
+            const uint16_t max_blocks = peer && reading ? TCP_READ_MAX_BLOCKS : 1U;
+            uint32_t offset = 0;
+            while (status == 0 && offset < length) {
+                uint16_t blocks = (length - offset) / SSD_LBA_SIZE;
+                if (blocks > max_blocks)
+                    blocks = max_blocks;
+
+                /* The STM32 firmware accepts one command per TCP connection. */
                 int fd = peer ? connect_tcp(peer, deadline) : uart;
                 if (fd < 0) {
                     status = -1;
                     break;
                 }
-                status = transfer_block(fd, peer != NULL, (uint8_t)op, ++cid,
-                                        (uint64_t)lba + offset / SSD_LBA_SIZE,
-                                        data + offset, deadline);
+                status = transfer_blocks(fd, peer != NULL, (uint8_t)op, ++cid,
+                                         (uint64_t)lba + offset / SSD_LBA_SIZE,
+                                         blocks, data + offset, deadline);
                 if (peer) {
                     int error = errno;
                     close(fd);
                     errno = error;
                 }
+                offset += blocks * SSD_LBA_SIZE;
             }
 
             if (status < 0)
