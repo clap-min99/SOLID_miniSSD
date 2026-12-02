@@ -1,5 +1,7 @@
 #include "hil.h"
 
+#include <string.h>
+
 #include "../common/nand.h"
 #include "../ftl/ftl.h"
 
@@ -27,6 +29,7 @@ static SSD_Status hil_host_status(solid_err_t result)
     case ERR_NAND_TIMEOUT:
     case ERR_NAND_WRITE_PROTECTED:
     case ERR_NAND_PROGRAM_FAIL:
+    case ERR_NAND_ERASE_FAIL:
     case ERR_NAND_ECC_UNCORRECTABLE:
     case ERR_HIL_BAD_COMMAND:
     case ERR_HIL_BAD_LENGTH:
@@ -42,6 +45,16 @@ SSD_Completion hil_handle_command(SSD_Command command, size_t payload_size,
                                   uint8_t page[SSD_LBA_SIZE], const hil_block_io_t *io)
 {
     SSD_Completion completion = { .cid = command.cid };
+    if (command.op == SSD_OP_FLUSH) {
+        if (payload_size != 0U)
+            completion.status = ERR_HIL_BAD_LENGTH;
+        else if (command.slba != 0U || command.nlb != 0U)
+            completion.status = ERR_HIL_BAD_FIELD;
+        else
+            completion.status = hil_host_status(ftl_flush());
+        return completion;
+    }
+
     const bool write = command.op == SSD_OP_WRITE;
     const uint32_t block_count = GetNlbCount(command.nlb);
 
@@ -75,6 +88,10 @@ SSD_Completion hil_handle_command(SSD_Command command, size_t payload_size,
                 result = ftl_write(lpn, page);
         } else {
             result = ftl_read(lpn, page);
+            if (result == ERR_FTL_UNMAPPED) {
+                memset(page, 0, SSD_LBA_SIZE);
+                result = SOLID_OK;
+            }
             if (result == SOLID_OK)
                 result = io->put_read_block(io->context, index, page);
         }

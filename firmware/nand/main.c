@@ -4,6 +4,11 @@
 #include "nand.h"
 #include "uart.h"
 
+#ifdef SOLID_TCP_FIRMWARE
+#include "board/ethernet_port.h"
+#include "tcp_hil.h"
+#endif
+
 #ifndef NAND_CHIP_COUNT
 #define NAND_CHIP_COUNT 1U
 #endif
@@ -37,23 +42,20 @@ static bool init_nand(void)
             log_failure("NAND PROBE", result);
             return false;
         }
+        result = nand_unlock_blocks(chip);
+        if (result != NAND_OK) {
+            uart_puts("NAND CHIP=0x");
+            uart_hex(chip);
+            uart_puts("\r\n");
+            log_failure("NAND UNLOCK", result);
+            return false;
+        }
     }
     return true;
 }
 
 static solid_err_t format_storage(void)
 {
-    for (uint8_t chip = 0; chip < NAND_CHIP_COUNT; ++chip) {
-        nand_result_t result = nand_unlock_blocks(chip);
-        if (result != NAND_OK) {
-            uart_puts("NAND CHIP=0x");
-            uart_hex(chip);
-            uart_puts("\r\n");
-            log_failure("NAND UNLOCK", result);
-            return ERR_FTL_NOT_READY;
-        }
-    }
-
     uart_puts("START FTL FORMAT (ERASE MANAGED DATA)\r\n");
     solid_err_t result = ftl_format(NAND_CHIP_COUNT);
     if (result != SOLID_OK) {
@@ -64,7 +66,7 @@ static solid_err_t format_storage(void)
     return SOLID_OK;
 }
 
-static _Noreturn void run_console(bool can_format)
+static _Noreturn void run_console(bool can_format, bool ready)
 {
     const char format_command[] = "format";
     const size_t command_length = sizeof(format_command) - 1U;
@@ -72,7 +74,22 @@ static _Noreturn void run_console(bool can_format)
     bool matches = true;
     bool invalid = false;
 
+    (void)ready;
+#ifdef SOLID_TCP_FIRMWARE
+    if (ready) {
+        ethernet_port_start();
+        tcp_hil_start();
+    }
+#endif
+
     for (;;) {
+#ifdef SOLID_TCP_FIRMWARE
+        if (ready) {
+            ethernet_port_poll();
+            if (!ethernet_port_uart_pending())
+                continue;
+        }
+#endif
         int byte = uart_read_byte();
         if (byte == '\r' || byte == '\n') {
             if (invalid) {
@@ -85,6 +102,11 @@ static _Noreturn void run_console(bool can_format)
                 } else if (format_storage() == SOLID_OK) {
                     can_format = false;
                     uart_puts("FTL READY\r\n");
+#ifdef SOLID_TCP_FIRMWARE
+                    ethernet_port_start();
+                    tcp_hil_start();
+                    ready = true;
+#endif
                 }
             }
             length = 0;
@@ -103,6 +125,9 @@ static _Noreturn void run_console(bool can_format)
 int main(void)
 {
     uart_init();
+#ifdef SOLID_TCP_FIRMWARE
+    ethernet_port_init_clock();
+#endif
     uart_puts("SOLID STM32 START\r\n");
     if (!init_nand()) {
         return 1;
@@ -123,5 +148,5 @@ int main(void)
     bool can_format = result == ERR_FTL_NO_META || result == ERR_FTL_META_CORRUPT;
     if (can_format)
         uart_puts("Type format to erase the NAND data area.\r\n");
-    run_console(can_format);
+    run_console(can_format, result == SOLID_OK);
 }

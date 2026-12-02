@@ -4,17 +4,18 @@
 ROOT   = ../../..
 CC     = arm-none-eabi-gcc
 FTL    = $(ROOT)/firmware/ftl
-BOARD  = $(ROOT)/firmware/nand/board
+NAND   = $(ROOT)/firmware/nand
+BOARD  = $(NAND)/board
 CFLAGS = -mcpu=cortex-m4 -mthumb -Os -Wall -Wextra -ffreestanding -Wa,--noexecstack \
          -I$(ROOT)/firmware/common -I$(FTL) -I$(ROOT)/firmware/gc -I$(BOARD)
 SRC    = main.c $(wildcard $(FTL)/*.c) $(ROOT)/firmware/gc/gc.c \
-         $(filter-out $(ROOT)/firmware/nand/main.c,$(wildcard $(ROOT)/firmware/nand/*.c)) \
+         $(addprefix $(NAND)/,nand.c nand_geometry.c nand_io.c spi.c) \
          $(BOARD)/startup.s $(BOARD)/uart_f429zi.c
 OUT    = build/ftl_hw
 
 all: $(OUT).elf
 
-$(OUT).elf: $(SRC) | build
+$(OUT).elf: Makefile $(SRC) | build
 	$(CC) $(CFLAGS) -nostdlib -T $(BOARD)/stm32f429zi.ld $(SRC) -lgcc -o $@
 	arm-none-eabi-size $@
 

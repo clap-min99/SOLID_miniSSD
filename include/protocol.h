@@ -12,10 +12,15 @@
 #define SSD_CMD_HEADER_SIZE 13U // 명령 헤더 크기
 #define SSD_CPL_HEADER_SIZE 4U // 완료 응답 헤더 크기
 
+/* TCP 전송 한 건의 최대 블록 수. */
+#define SSD_TCP_READ_MAX_BLOCKS 4U
+#define SSD_TCP_WRITE_MAX_BLOCKS 1U
+
 // 명령 종류
 typedef enum {
     SSD_OP_WRITE = 0x01,
-    SSD_OP_READ = 0x02
+    SSD_OP_READ = 0x02,
+    SSD_OP_FLUSH = 0x03
 } SSD_Op;
 
 // 명령 처리 결과 및 오류 코드
