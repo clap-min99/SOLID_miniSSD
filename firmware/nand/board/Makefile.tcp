@@ -1,0 +1,57 @@
+CROSS_COMPILE ?= arm-none-eabi-
+NAND_CHIP_COUNT ?= 1
+LWIP_DIR ?= build/lwip-2.1.3
+LWIP_TAG := STABLE-2_1_3_RELEASE
+LWIP_HEADER := $(LWIP_DIR)/src/include/lwip/init.h
+
+ifneq ($(MAKECMDGOALS),fetch-lwip)
+ifeq ($(wildcard $(LWIP_HEADER)),)
+$(error lwIP sources missing at $(LWIP_DIR). Run make -f board/Makefile.tcp fetch-lwip or set LWIP_DIR)
+endif
+endif
+
+CC := $(CROSS_COMPILE)gcc
+SIZE := $(CROSS_COMPILE)size
+BUILD_DIR := build/tcp-$(NAND_CHIP_COUNT)-chip
+TARGET := $(BUILD_DIR)/solid_stm32_tcp.elf
+LINKER_SCRIPT := board/stm32f429zi.ld
+LWIP_CORE := $(LWIP_DIR)/src/core
+
+SOURCES := main.c tcp_hil.c nand.c nand_geometry.c nand_io.c spi.c
+SOURCES += board/startup.s board/uart_f429zi.c board/ethernet_port.c board/eth_f429.c
+SOURCES += ../host/hil.c ../gc/gc.c
+SOURCES += $(addprefix ../ftl/,address_mapper.c ftl.c ftl_alloc.c ftl_bbt.c ftl_checkpoint.c ftl_map.c)
+SOURCES += $(addprefix $(LWIP_CORE)/,def.c inet_chksum.c init.c ip.c mem.c memp.c netif.c pbuf.c tcp.c tcp_in.c tcp_out.c timeouts.c)
+SOURCES += $(addprefix $(LWIP_CORE)/ipv4/,etharp.c icmp.c ip4.c ip4_addr.c ip4_frag.c)
+SOURCES += $(LWIP_DIR)/src/netif/ethernet.c
+
+INCLUDE_DIRS := board board/lwip ../common ../ftl ../gc $(LWIP_DIR)/src/include
+HEADERS := $(wildcard *.h board/*.h board/lwip/*.h board/lwip/arch/*.h ../common/*.h ../ftl/*.h ../gc/*.h ../host/*.h ../../include/*.h)
+HEADERS += $(wildcard $(LWIP_DIR)/src/include/lwip/*.h $(LWIP_DIR)/src/include/lwip/priv/*.h $(LWIP_DIR)/src/include/lwip/prot/*.h $(LWIP_DIR)/src/include/netif/*.h)
+
+CPPFLAGS += $(addprefix -I,$(INCLUDE_DIRS)) -DSOLID_TCP_FIRMWARE -DNAND_CHIP_COUNT=$(NAND_CHIP_COUNT)
+ARCH_FLAGS := -mcpu=cortex-m4 -mthumb -mfloat-abi=soft
+CFLAGS += -std=gnu11 -Og -g3 -Wall -Wextra -ffreestanding -ffunction-sections -fdata-sections
+CFLAGS += -Wa,--noexecstack
+LDFLAGS += -nostartfiles --specs=nano.specs --specs=nosys.specs -T $(LINKER_SCRIPT)
+LDFLAGS += -Wl,--gc-sections,--defsym=end=_bss_end,-z,noexecstack
+
+.PHONY: all fetch-lwip
+all: $(TARGET)
+
+fetch-lwip: $(LWIP_HEADER)
+
+$(LWIP_HEADER):
+	git clone --depth 1 --branch $(LWIP_TAG) https://github.com/lwip-tcpip/lwip.git "$(LWIP_DIR)"
+
+$(BUILD_DIR):
+ifeq ($(OS),Windows_NT)
+	powershell.exe -NoProfile -Command "New-Item -ItemType Directory -Force '$@' | Out-Null"
+else
+	mkdir -p "$@"
+endif
+
+$(TARGET): board/Makefile.tcp $(SOURCES) $(HEADERS) $(LINKER_SCRIPT) | $(BUILD_DIR)
+	$(file >$@.rsp,$(CPPFLAGS) $(ARCH_FLAGS) $(CFLAGS) $(SOURCES) $(LDFLAGS) -Wl,-Map=$(@:.elf=.map) -o $@)
+	"$(CC)" "@$@.rsp"
+	"$(SIZE)" "$@"

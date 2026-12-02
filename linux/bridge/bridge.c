@@ -19,10 +19,8 @@ _Static_assert(SSD_CMD_HEADER_SIZE == 13 && SSD_CPL_HEADER_SIZE == 4,
                "expected the current command and completion header layout");
 _Static_assert(SSD_LBA_SIZE == SOLID_IPC_BLOCK_BYTES, "block size mismatch");
 _Static_assert(SSD_OP_READ == SOLID_IPC_OP_READ &&
-               SSD_OP_WRITE == SOLID_IPC_OP_WRITE, "opcode mismatch");
-
-/* Keep in sync with TCP_READ_MAX_BLOCKS in the STM32 TCP handler. */
-#define TCP_READ_MAX_BLOCKS 4U
+               SSD_OP_WRITE == SOLID_IPC_OP_WRITE &&
+               SSD_OP_FLUSH == SOLID_IPC_OP_FLUSH, "opcode mismatch");
 
 static uint16_t get_le16(const uint8_t *p)
 {
@@ -153,7 +151,7 @@ static int transfer_blocks(int fd, int tcp, uint8_t op, uint16_t cid,
 {
     uint8_t command[SSD_CMD_HEADER_SIZE] = {op, (uint8_t)cid, (uint8_t)(cid >> 8)};
     uint8_t completion[SSD_CPL_HEADER_SIZE];
-    const uint16_t nlb = blocks - 1U;
+    const uint16_t nlb = blocks ? blocks - 1U : 0U;
     const size_t data_size = (size_t)blocks * SSD_LBA_SIZE;
 
     for (unsigned int i = 0; i < 8; ++i)
@@ -198,20 +196,24 @@ static int serve_requests(int uart, const struct sockaddr_in *peer, int control)
         const uint32_t lba = get_le32(request + 8);
         const uint32_t length = get_le32(request + 12);
         const int reading = op == SOLID_IPC_OP_READ;
+        const int flushing = op == SOLID_IPC_OP_FLUSH;
         int status = 1;
 
-        if ((reading || op == SOLID_IPC_OP_WRITE) && length &&
+        if ((flushing && lba == 0U && length == 0U &&
+             (size_t)received == SOLID_IPC_REQUEST_HEADER) ||
+            ((reading || op == SOLID_IPC_OP_WRITE) && length &&
             length <= SOLID_IPC_MAX_BYTES && length % SSD_LBA_SIZE == 0 &&
-            (size_t)received == SOLID_IPC_REQUEST_HEADER + (reading ? 0U : length)) {
+            (size_t)received == SOLID_IPC_REQUEST_HEADER + (reading ? 0U : length))) {
             uint8_t *data = reading ? reply + SOLID_IPC_REPLY_HEADER :
                                       request + SOLID_IPC_REQUEST_HEADER;
             int64_t now = monotonic_ms();
 
             status = now < 0 ? -1 : 0;
             const int64_t deadline = now + SOLID_IPC_TIMEOUT_MS - 2000;
-            const uint16_t max_blocks = peer && reading ? TCP_READ_MAX_BLOCKS : 1U;
+            const uint16_t max_blocks = !peer ? 1U :
+                reading ? SSD_TCP_READ_MAX_BLOCKS : SSD_TCP_WRITE_MAX_BLOCKS;
             uint32_t offset = 0;
-            while (status == 0 && offset < length) {
+            while (status == 0) {
                 uint16_t blocks = (length - offset) / SSD_LBA_SIZE;
                 if (blocks > max_blocks)
                     blocks = max_blocks;
@@ -231,6 +233,8 @@ static int serve_requests(int uart, const struct sockaddr_in *peer, int control)
                     errno = error;
                 }
                 offset += blocks * SSD_LBA_SIZE;
+                if (offset == length)
+                    break;
             }
 
             if (status < 0)

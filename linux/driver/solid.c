@@ -19,7 +19,7 @@ module_param(capacity_blocks, uint, 0444);
 MODULE_PARM_DESC(capacity_blocks, "Usable 2 KiB logical blocks reported by the STM32 FTL");
 static bool allow_writes;
 module_param(allow_writes, bool, 0444);
-MODULE_PARM_DESC(allow_writes, "Enable only when successful STM32 WRITE replies are durable");
+MODULE_PARM_DESC(allow_writes, "Enable writes with an STM32 firmware supporting FLUSH");
 
 struct bridge_request {
 	__le32 id, op, lba, length;
@@ -193,6 +193,7 @@ static blk_status_t queue_io(struct blk_mq_hw_ctx *hctx,
 {
 	struct request *rq = bd->rq;
 	unsigned int op = req_op(rq);
+	bool flushing = op == REQ_OP_FLUSH;
 	blk_status_t result = BLK_STS_IOERR;
 	unsigned long remaining;
 
@@ -200,13 +201,14 @@ static blk_status_t queue_io(struct blk_mq_hw_ctx *hctx,
 	unsigned int bytes = blk_rq_bytes(rq);
 	sector_t lba = sector / SECTORS_PER_BLOCK;
 
-	if (op != REQ_OP_READ && op != REQ_OP_WRITE)
+	if (op != REQ_OP_READ && op != REQ_OP_WRITE && !flushing)
 		return BLK_STS_NOTSUPP;
 	if (op == REQ_OP_WRITE && !allow_writes)
 		return BLK_STS_IOERR;
-	if (sector % SECTORS_PER_BLOCK || !bytes || bytes > SOLID_IPC_MAX_BYTES ||
-	    bytes % SOLID_IPC_BLOCK_BYTES || lba >= capacity_blocks ||
-	    bytes / SOLID_IPC_BLOCK_BYTES > capacity_blocks - lba)
+	if (!flushing &&
+	    (sector % SECTORS_PER_BLOCK || !bytes || bytes > SOLID_IPC_MAX_BYTES ||
+	     bytes % SOLID_IPC_BLOCK_BYTES || lba >= capacity_blocks ||
+	     bytes / SOLID_IPC_BLOCK_BYTES > capacity_blocks - lba))
 		return BLK_STS_IOERR;
 
 	mutex_lock(&dispatch_lock);
@@ -220,9 +222,10 @@ static blk_status_t queue_io(struct blk_mq_hw_ctx *hctx,
 	blk_mq_start_request(rq);
 	reinit_completion(&reply_done);
 	message.header.id = cpu_to_le32(++next_id);
-	message.header.op = cpu_to_le32(op == REQ_OP_WRITE ? SOLID_IPC_OP_WRITE : SOLID_IPC_OP_READ);
-	message.header.lba = cpu_to_le32((u32)lba);
-	message.header.length = cpu_to_le32(bytes);
+	message.header.op = cpu_to_le32(flushing ? SOLID_IPC_OP_FLUSH :
+					op == REQ_OP_WRITE ? SOLID_IPC_OP_WRITE : SOLID_IPC_OP_READ);
+	message.header.lba = cpu_to_le32(flushing ? 0U : (u32)lba);
+	message.header.length = cpu_to_le32(flushing ? 0U : bytes);
 	if (op == REQ_OP_WRITE)
 		copy_request_data(rq, message.data, false);
 	active = true;
@@ -286,6 +289,7 @@ static int __init solid_init(void)
 	blk_queue_logical_block_size(disk->queue, SOLID_IPC_BLOCK_BYTES);
 	blk_queue_physical_block_size(disk->queue, SOLID_IPC_BLOCK_BYTES);
 	blk_queue_max_hw_sectors(disk->queue, SOLID_IPC_MAX_BYTES / 512U);
+	blk_queue_write_cache(disk->queue, allow_writes, false);
 	set_capacity(disk, (sector_t)capacity_blocks * SECTORS_PER_BLOCK);
 	set_disk_ro(disk, !allow_writes);
 
