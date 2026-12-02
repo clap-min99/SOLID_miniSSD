@@ -35,7 +35,7 @@ static uint32_t get_le32(const uint8_t *p)
 static int configure_uart(int fd)
 {
     struct termios settings;
-
+ 
     if (tcgetattr(fd, &settings) < 0)
         return -1;
     cfmakeraw(&settings);
