@@ -20,7 +20,8 @@
 typedef enum {
     SSD_OP_WRITE = 0x01,
     SSD_OP_READ = 0x02,
-    SSD_OP_FLUSH = 0x03
+    SSD_OP_FLUSH = 0x03,
+    SSD_OP_DISCARD = 0x04 /* SLBA + NLB, no payload */
 } SSD_Op;
 
 // 명령 처리 결과 및 오류 코드

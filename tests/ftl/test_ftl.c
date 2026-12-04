@@ -5,6 +5,8 @@
 #include "ftl_alloc.h"
 #include "ftl_bbt.h"
 #include "ftl_map.h"
+#include "gc.h"
+#include "../../firmware/host/hil.h"
 
 /* 관리 영역과 고주소의 BBT·체크포인트 예약 블록을 메모리에 둔다. */
 #define METADATA_BLOCKS (FTL_BBT_CANDIDATES + 8U)
@@ -96,6 +98,7 @@ int main(void)
     /* 초기화 전 */
     assert(ftl_read(0, r) == ERR_FTL_NOT_READY);
     assert(ftl_write(0, w) == ERR_FTL_NOT_READY);
+    assert(ftl_discard(0) == ERR_FTL_NOT_READY);
     assert(ftl_format(1) == SOLID_OK);
 
     /* 입력 검사, 쓴 적 없는 LPN */
@@ -165,6 +168,41 @@ int main(void)
     assert(e == ERR_FTL_NO_SPACE && ftl_get_free_block_count() == 1);
     assert(read_is(100, 100) && read_is((uint16_t)(lpn - 2), (uint8_t)(lpn - 2)));
 
-    puts("ftl write/read: all tests passed");
+    /* DISCARD: release live pages without erasing, persist on FLUSH. */
+    assert(ftl_format(1) == SOLID_OK);
+    assert(ftl_discard(FTL_LOGICAL_PAGE_COUNT) == ERR_FTL_RANGE);
+    fill(0xA5);
+    assert(ftl_write(5, w) == SOLID_OK);
+    assert(ftl_write(6, w) == SOLID_OK);
+    assert(ftl_write(7, w) == SOLID_OK);
+    SSD_Command discard = {.op = SSD_OP_DISCARD, .cid = 42, .slba = 5, .nlb = 1};
+    assert(hil_handle_command(discard, 1, NULL, NULL).status == ERR_HIL_BAD_LENGTH);
+    assert(read_is(5, 0xA5));
+    discard.slba = FTL_LOGICAL_PAGE_COUNT - 1;
+    assert(hil_handle_command(discard, 0, NULL, NULL).status == ERR_FTL_RANGE);
+    discard.slba = 5;
+    SSD_Completion done = hil_handle_command(discard, 0, NULL, NULL);
+    assert(done.cid == 42 && done.status == SOLID_OK);
+    assert(ppn_of(5) == INVALID_PPN && ppn_of(6) == INVALID_PPN);
+    assert(info0().valid_pages == 1 && info0().invalid_pages == 2);
+    assert(ftl_read(5, r) == ERR_FTL_UNMAPPED && read_is(7, 0xA5));
+    program_calls = 0;
+    assert(ftl_discard(5) == SOLID_OK && program_calls == 0);
+    assert(ftl_flush() == SOLID_OK && ftl_init(1) == SOLID_OK);
+    assert(ftl_read(6, r) == ERR_FTL_UNMAPPED && read_is(7, 0xA5));
+    fill(0xB6);
+    assert(ftl_write(5, w) == SOLID_OK && read_is(5, 0xB6));
+    assert(ftl_format(1) == SOLID_OK);
+    fill(0xC7);
+    for (uint16_t i = 0; i < NAND_PAGES_PER_BLOCK; ++i)
+        assert(ftl_write(i, w) == SOLID_OK);
+    discard.slba = 0;
+    discard.nlb = NAND_PAGES_PER_BLOCK - 1;
+    uint32_t erase_before = info0().erase_count;
+    assert(hil_handle_command(discard, 0, NULL, NULL).status == SOLID_OK);
+    assert(info0().valid_pages == 0 && info0().erase_count == erase_before);
+    assert(gc_collect(NULL) == SOLID_OK);
+    assert(info0().state == FTL_BLK_FREE && info0().erase_count == erase_before + 1);
+    puts("ftl write/read/discard: all tests passed");
     return 0;
 }

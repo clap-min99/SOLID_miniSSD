@@ -20,7 +20,8 @@ _Static_assert(SSD_CMD_HEADER_SIZE == 13 && SSD_CPL_HEADER_SIZE == 4,
 _Static_assert(SSD_LBA_SIZE == SOLID_IPC_BLOCK_BYTES, "block size mismatch");
 _Static_assert(SSD_OP_READ == SOLID_IPC_OP_READ &&
                SSD_OP_WRITE == SOLID_IPC_OP_WRITE &&
-               SSD_OP_FLUSH == SOLID_IPC_OP_FLUSH, "opcode mismatch");
+               SSD_OP_FLUSH == SOLID_IPC_OP_FLUSH &&
+               SSD_OP_DISCARD == SOLID_IPC_OP_DISCARD, "opcode mismatch");
 
 static uint16_t get_le16(const uint8_t *p)
 {
@@ -196,14 +197,15 @@ static int serve_requests(int uart, const struct sockaddr_in *peer, int control)
         const uint32_t lba = get_le32(request + 8);
         const uint32_t length = get_le32(request + 12);
         const int reading = op == SOLID_IPC_OP_READ;
+        const int discarding = op == SOLID_IPC_OP_DISCARD;
         const int flushing = op == SOLID_IPC_OP_FLUSH;
         int status = 1;
 
         if ((flushing && lba == 0U && length == 0U &&
              (size_t)received == SOLID_IPC_REQUEST_HEADER) ||
-            ((reading || op == SOLID_IPC_OP_WRITE) && length &&
+            ((reading || discarding || op == SOLID_IPC_OP_WRITE) && length &&
             length <= SOLID_IPC_MAX_BYTES && length % SSD_LBA_SIZE == 0 &&
-            (size_t)received == SOLID_IPC_REQUEST_HEADER + (reading ? 0U : length))) {
+            (size_t)received == SOLID_IPC_REQUEST_HEADER + (op == SOLID_IPC_OP_WRITE ? length : 0U))) {
             uint8_t *data = reading ? reply + SOLID_IPC_REPLY_HEADER :
                                       request + SOLID_IPC_REQUEST_HEADER;
             int64_t now = monotonic_ms();
@@ -211,7 +213,7 @@ static int serve_requests(int uart, const struct sockaddr_in *peer, int control)
             status = now < 0 ? -1 : 0;
             const int64_t deadline = now + SOLID_IPC_TIMEOUT_MS - 2000;
             const uint16_t max_blocks = !peer ? 1U :
-                reading ? SSD_TCP_READ_MAX_BLOCKS : SSD_TCP_WRITE_MAX_BLOCKS;
+                discarding ? SSD_MAX_BLOCKS : reading ? SSD_TCP_READ_MAX_BLOCKS : SSD_TCP_WRITE_MAX_BLOCKS;
             uint32_t offset = 0;
             while (status == 0) {
                 uint16_t blocks = (length - offset) / SSD_LBA_SIZE;

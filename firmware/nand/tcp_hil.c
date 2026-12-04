@@ -3,6 +3,7 @@
 #include "../host/hil.h"
 #include "board/uart.h"
 #include "lwip/tcp.h"
+#include "lwip/sys.h"
 
 #include <stdbool.h>
 #include <string.h>
@@ -14,6 +15,32 @@
 
 _Static_assert(SSD_CMD_HEADER_SIZE == 13U, "command layout mismatch");
 _Static_assert(SSD_CPL_HEADER_SIZE == 4U, "completion layout mismatch");
+
+/* Read-only SWD telemetry: completed host commands, without UART/TCP traffic. */
+#define LIVE_LOG_COUNT 128U
+typedef struct {
+    uint32_t sequence, time_ms, op, cid, slba_lo, slba_hi, blocks, status;
+} live_event_t;
+static volatile struct {
+    uint32_t count;
+    live_event_t event[LIVE_LOG_COUNT];
+} solid_live_log;
+
+static void live_record(SSD_Command command, SSD_Completion completion)
+{
+    uint32_t seq = solid_live_log.count + 1U;
+    volatile live_event_t *event = &solid_live_log.event[(seq - 1U) % LIVE_LOG_COUNT];
+    event->sequence = 0U;
+    event->time_ms = sys_now();
+    event->op = command.op;
+    event->cid = command.cid;
+    event->slba_lo = (uint32_t)command.slba;
+    event->slba_hi = (uint32_t)(command.slba >> 32U);
+    event->blocks = command.op == SSD_OP_FLUSH ? 0U : GetNlbCount(command.nlb);
+    event->status = completion.status;
+    event->sequence = seq;
+    solid_live_log.count = seq;
+}
 
 /* Jetson 브리지는 연결마다 명령 한 건을 처리한다. */
 static struct {
@@ -72,6 +99,7 @@ static void prepare_reply(void)
         completion = hil_handle_command(command, session.received - SSD_CMD_HEADER_SIZE,
                                         session.page, &io);
 
+    live_record(command, completion);
     session.reply[0] = (uint8_t)completion.cid;
     session.reply[1] = (uint8_t)(completion.cid >> 8U);
     session.reply[2] = (uint8_t)completion.status;
@@ -163,6 +191,7 @@ static err_t client_receive(void *arg, struct tcp_pcb *pcb, struct pbuf *packet,
     const uint8_t *wire = session.request;
     const uint16_t nlb = (uint16_t)(wire[11] | ((uint16_t)wire[12] << 8U));
     uint32_t expected = SSD_CMD_HEADER_SIZE;
+    /* READ, FLUSH and DISCARD are header-only requests. */
     if (wire[0] == SSD_OP_WRITE && GetNlbCount(nlb) <= SSD_TCP_WRITE_MAX_BLOCKS)
         expected += GetDataSize(nlb);
     if (session.received < expected)

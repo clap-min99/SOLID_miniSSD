@@ -17,6 +17,9 @@ solid_err_t ftl_format(uint8_t chip_count);
 /* 리셋 전에 현재 L2P 매핑과 블록 할당 상태를 저장한다. */
 solid_err_t ftl_flush(void);
 
+/* Unmap one logical page; physical erase is deferred to GC. */
+solid_err_t ftl_discard(uint16_t lpn);
+
 /* 새 Page에 쓰고 매핑을 바꾼다 (Out-of-place). 실패하면 기존 매핑·데이터 유지 */
 solid_err_t ftl_write(uint16_t lpn, const uint8_t *buf);
 
