@@ -18,6 +18,9 @@ static unsigned int capacity_blocks;
 module_param(capacity_blocks, uint, 0444);
 MODULE_PARM_DESC(capacity_blocks, "Usable 2 KiB logical blocks reported by the STM32 FTL");
 static bool allow_writes;
+static bool allow_discard;
+module_param(allow_discard, bool, 0444);
+MODULE_PARM_DESC(allow_discard, "Enable DISCARD with matching bridge and STM32 firmware");
 module_param(allow_writes, bool, 0444);
 MODULE_PARM_DESC(allow_writes, "Enable writes with an STM32 firmware supporting FLUSH");
 
@@ -194,6 +197,7 @@ static blk_status_t queue_io(struct blk_mq_hw_ctx *hctx,
 	struct request *rq = bd->rq;
 	unsigned int op = req_op(rq);
 	bool flushing = op == REQ_OP_FLUSH;
+	bool discarding = op == REQ_OP_DISCARD;
 	blk_status_t result = BLK_STS_IOERR;
 	unsigned long remaining;
 
@@ -201,7 +205,9 @@ static blk_status_t queue_io(struct blk_mq_hw_ctx *hctx,
 	unsigned int bytes = blk_rq_bytes(rq);
 	sector_t lba = sector / SECTORS_PER_BLOCK;
 
-	if (op != REQ_OP_READ && op != REQ_OP_WRITE && !flushing)
+	if (op != REQ_OP_READ && op != REQ_OP_WRITE && !flushing && !discarding)
+		return BLK_STS_NOTSUPP;
+	if (discarding && (!allow_discard || !allow_writes))
 		return BLK_STS_NOTSUPP;
 	if (op == REQ_OP_WRITE && !allow_writes)
 		return BLK_STS_IOERR;
@@ -223,6 +229,7 @@ static blk_status_t queue_io(struct blk_mq_hw_ctx *hctx,
 	reinit_completion(&reply_done);
 	message.header.id = cpu_to_le32(++next_id);
 	message.header.op = cpu_to_le32(flushing ? SOLID_IPC_OP_FLUSH :
+					discarding ? SOLID_IPC_OP_DISCARD :
 					op == REQ_OP_WRITE ? SOLID_IPC_OP_WRITE : SOLID_IPC_OP_READ);
 	message.header.lba = cpu_to_le32(flushing ? 0U : (u32)lba);
 	message.header.length = cpu_to_le32(flushing ? 0U : bytes);
@@ -289,6 +296,14 @@ static int __init solid_init(void)
 	blk_queue_logical_block_size(disk->queue, SOLID_IPC_BLOCK_BYTES);
 	blk_queue_physical_block_size(disk->queue, SOLID_IPC_BLOCK_BYTES);
 	blk_queue_max_hw_sectors(disk->queue, SOLID_IPC_MAX_BYTES / 512U);
+	if (allow_writes && allow_discard) {
+		disk->queue->limits.discard_granularity = SOLID_IPC_BLOCK_BYTES;
+		blk_queue_max_discard_sectors(disk->queue, SOLID_IPC_MAX_BYTES / 512U);
+		blk_queue_max_discard_segments(disk->queue, 1);
+#ifdef QUEUE_FLAG_DISCARD
+		blk_queue_flag_set(QUEUE_FLAG_DISCARD, disk->queue);
+#endif
+	}
 	blk_queue_write_cache(disk->queue, allow_writes, false);
 	set_capacity(disk, (sector_t)capacity_blocks * SECTORS_PER_BLOCK);
 	set_disk_ro(disk, !allow_writes);

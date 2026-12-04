@@ -10,6 +10,7 @@
 /* 브리지가 커널에서 받는 읽기·쓰기 명령 코드 */
 #define SOLID_IPC_OP_READ 2U
 #define SOLID_IPC_OP_WRITE 1U
+#define SOLID_IPC_OP_DISCARD 4U /* LBA + byte length, no payload */
 #define SOLID_IPC_OP_FLUSH 3U /* LBA와 길이는 0 */
 
 /* 커널이 브리지 응답을 기다리는 시간(밀리초) */

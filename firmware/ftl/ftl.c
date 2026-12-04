@@ -144,6 +144,25 @@ static solid_err_t make_room(void)
     return SOLID_OK;
 }
 
+solid_err_t ftl_discard(uint16_t lpn)
+{
+    ppn_t old;
+    if (!ready)
+        return ERR_FTL_NOT_READY;
+    if (!ftl_map_get(lpn, &old))
+        return ERR_FTL_RANGE;
+    if (old == INVALID_PPN)
+        return SOLID_OK;
+
+    solid_err_t result = begin_update();
+    if (result != SOLID_OK)
+        return result;
+    result = ftl_page_set_invalid(old);
+    if (result != SOLID_OK)
+        return result;
+    return ftl_map_set(lpn, INVALID_PPN) ? SOLID_OK : ERR_FTL_INTERNAL;
+}
+
 solid_err_t ftl_write(uint16_t lpn, const uint8_t *buf)
 {
     ppn_t old;

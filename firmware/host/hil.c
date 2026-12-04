@@ -56,15 +56,16 @@ SSD_Completion hil_handle_command(SSD_Command command, size_t payload_size,
     }
 
     const bool write = command.op == SSD_OP_WRITE;
+    const bool discard = command.op == SSD_OP_DISCARD;
     const uint32_t block_count = GetNlbCount(command.nlb);
 
     /* 전체 요청의 필드, 길이와 주소 범위를 FTL 호출 전에 검사한다. */
-    if (!write && command.op != SSD_OP_READ) {
+    if (!write && !discard && command.op != SSD_OP_READ) {
         completion.status = ERR_HIL_BAD_COMMAND;
         return completion;
     }
-    if (!IsValidNLB(command.nlb) || page == NULL || io == NULL ||
-        (write ? io->get_write_block == NULL : io->put_read_block == NULL)) {
+    if (!IsValidNLB(command.nlb) || (!discard && (page == NULL || io == NULL ||
+        (write ? io->get_write_block == NULL : io->put_read_block == NULL)))) {
         completion.status = ERR_HIL_BAD_FIELD;
         return completion;
     }
@@ -82,7 +83,9 @@ SSD_Completion hil_handle_command(SSD_Command command, size_t payload_size,
     for (uint32_t index = 0; index < block_count; ++index) {
         const uint16_t lpn = (uint16_t)(command.slba + index);
         solid_err_t result;
-        if (write) {
+        if (discard) {
+            result = ftl_discard(lpn);
+        } else if (write) {
             result = io->get_write_block(io->context, index, page);
             if (result == SOLID_OK)
                 result = ftl_write(lpn, page);
