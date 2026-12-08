@@ -28,6 +28,10 @@ void spi_init(void)
     GPIOB_MODER = (GPIOB_MODER & ~(3u << 10)) | (2u << 10);
     GPIOB_AFRL = (GPIOB_AFRL & ~(0xFu << 20)) | (5u << 20);
 
+    // 3. SCK/MOSI 출력 속도 (0 Low 리셋값, 1 Medium, 2 High, 3 Very high)
+    GPIOA_OSPEEDR = (GPIOA_OSPEEDR & ~(3u << 10)) | (NAND_SPI_OSPEED << 10);
+    GPIOB_OSPEEDR = (GPIOB_OSPEEDR & ~(3u << 10)) | (NAND_SPI_OSPEED << 10);
+
     // 4. SPI1 리셋 후 해제하여 초기 상태 확보
     // RCC APB2 peripheral reset register
     RCC_APB2RSTR |= 1u << 12;    // SPI1 RST 1: *keep* SPI1 reset

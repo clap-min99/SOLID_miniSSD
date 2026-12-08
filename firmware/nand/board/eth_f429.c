@@ -28,7 +28,11 @@
 
 #define ETH_MACMIIAR_MB  (1u << 0)
 #define ETH_MACMIIAR_MW  (1u << 1)
-#define ETH_MII_CLOCK_DIV42 (0u << 2)  /* HCLK 64 MHz → MDC 약 1.52 MHz */
+#if SOLID_SYSCLK_MHZ == 168u
+#define ETH_MII_CLOCK_DIV102 (4u << 2)  /* CR=100: HCLK 150~168 MHz /102 → MDC 약 1.65 MHz */
+#else
+#define ETH_MII_CLOCK_DIV102 (0u << 2)  /* CR=000: HCLK 60~100 MHz /42 → 64 MHz에서 약 1.52 MHz */
+#endif
 #define ETH_MACCR_RE     (1u << 2)
 #define ETH_MACCR_TE     (1u << 3)
 #define ETH_MACCR_DM     (1u << 11)
@@ -72,7 +76,7 @@ volatile eth_state_t eth_state;
 
 static uint16_t phy_read(uint32_t reg)
 {
-    ETH_MACMIIAR = (PHY_ADDR << 11) | (reg << 6) | ETH_MII_CLOCK_DIV42 | ETH_MACMIIAR_MB;
+    ETH_MACMIIAR = (PHY_ADDR << 11) | (reg << 6) | ETH_MII_CLOCK_DIV102 | ETH_MACMIIAR_MB;
     for (uint32_t i = 0; (ETH_MACMIIAR & ETH_MACMIIAR_MB) && i < 1000000u; ++i) { }
     return (ETH_MACMIIAR & ETH_MACMIIAR_MB) ? UINT16_MAX : (uint16_t)ETH_MACMIIDR;
 }
@@ -80,7 +84,7 @@ static uint16_t phy_read(uint32_t reg)
 static void phy_write(uint32_t reg, uint16_t value)
 {
     ETH_MACMIIDR = value;
-    ETH_MACMIIAR = (PHY_ADDR << 11) | (reg << 6) | ETH_MII_CLOCK_DIV42 | ETH_MACMIIAR_MW | ETH_MACMIIAR_MB;
+    ETH_MACMIIAR = (PHY_ADDR << 11) | (reg << 6) | ETH_MII_CLOCK_DIV102 | ETH_MACMIIAR_MW | ETH_MACMIIAR_MB;
     for (uint32_t i = 0; (ETH_MACMIIAR & ETH_MACMIIAR_MB) && i < 1000000u; ++i) { }
 }
 

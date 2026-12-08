@@ -12,9 +12,9 @@
 #define SSD_CMD_HEADER_SIZE 13U // 명령 헤더 크기
 #define SSD_CPL_HEADER_SIZE 4U // 완료 응답 헤더 크기
 
-/* TCP 전송 한 건의 최대 블록 수. */
-#define SSD_TCP_READ_MAX_BLOCKS 4U
-#define SSD_TCP_WRITE_MAX_BLOCKS 1U
+/* TCP 전송 한 건의 최대 블록 수 (32 KiB). 펌웨어와 브리지를 같이 다시 빌드해야 한다. */
+#define SSD_TCP_READ_MAX_BLOCKS 16U
+#define SSD_TCP_WRITE_MAX_BLOCKS 16U
 
 // 명령 종류
 typedef enum {

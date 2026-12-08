@@ -146,8 +146,9 @@ enum
     NAND_CMD_GET_FEATURE = 0x0F,
     NAND_REG_PROTECTION = 0xA0,
     NAND_PROTECTION_BP_MASK = 0x78u, // BP[3:0] are bits [6:3].
-    // Keep the status-poll wire-time budget of 128 polls at PCLK2 / 256.
-    NAND_READY_POLL_LIMIT = 128U << (7U - NAND_SPI_BR),
+    // Keep the status-poll wire-time budget of 128 polls at 16 MHz / 256,
+    // scaled by PCLK2 so a faster clock does not shorten the timeout.
+    NAND_READY_POLL_LIMIT = (128U << (7U - NAND_SPI_BR)) * NAND_PCLK2_MHZ / 16U,
 };
 
 nand_result_t nand_unlock_blocks(uint8_t chip)

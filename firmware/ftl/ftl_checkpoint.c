@@ -20,8 +20,18 @@
 _Static_assert(FIRST_CANDIDATE + 1U - CANDIDATES >= FTL_FIRST_BLOCK + FTL_RESERVED_BLOCKS_PER_CHIP,
                "Checkpoint blocks must be outside the FTL data region");
 _Static_assert(DIRTY_PAGE < NAND_PAGES_PER_BLOCK, "Checkpoint must fit in one block");
-_Static_assert(FTL_CHECKPOINT_BLOCK_BYTES * FTL_ACTIVE_BLOCKS_PER_CHIP * NAND_MAX_CHIPS < CRC_OFFSET,
+/* 할당기 기록은 한 Page에 들어가야 한다. 칩당 Block을 늘리면서 8칩 전부는 못 담으므로
+ * 체크포인트가 다룰 수 있는 칩 수를 따로 둔다 (보드 빌드는 NAND_CHIP_COUNT). */
+#if FTL_CHECKPOINT_BLOCK_BYTES * FTL_ACTIVE_BLOCKS_PER_CHIP * NAND_MAX_CHIPS < CRC_OFFSET
+#define CKPT_MAX_CHIPS NAND_MAX_CHIPS
+#elif defined(NAND_CHIP_COUNT)
+#define CKPT_MAX_CHIPS NAND_CHIP_COUNT
+#else
+#error "FTL_ACTIVE_BLOCKS_PER_CHIP가 크면 NAND_CHIP_COUNT를 지정해야 합니다"
+#endif
+_Static_assert(FTL_CHECKPOINT_BLOCK_BYTES * FTL_ACTIVE_BLOCKS_PER_CHIP * CKPT_MAX_CHIPS < CRC_OFFSET,
                "Allocator records must fit in one page");
+_Static_assert((uint32_t)FTL_PPN_COUNT <= INVALID_PPN, "PPN must fit in ppn_t");
 
 static uint16_t slot_blocks[2];
 static int active_slot = -1;
@@ -140,6 +150,9 @@ static solid_err_t read_commit(unsigned slot)
 
 solid_err_t ftl_checkpoint_restore(uint8_t chip_count)
 {
+    if (chip_count > CKPT_MAX_CHIPS) {
+        return ERR_FTL_BAD_STATE;
+    }
     active_slot = -1;
     dirty = false;
     solid_err_t result = find_slots();
@@ -228,6 +241,9 @@ solid_err_t ftl_checkpoint_begin_update(void)
 
 solid_err_t ftl_checkpoint_save(uint8_t chip_count)
 {
+    if (chip_count > CKPT_MAX_CHIPS) {
+        return ERR_FTL_BAD_STATE;
+    }
     if (active_slot >= 0 && !dirty) {
         return SOLID_OK;
     }

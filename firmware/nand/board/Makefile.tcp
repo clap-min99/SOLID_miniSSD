@@ -1,5 +1,20 @@
 CROSS_COMPILE ?= arm-none-eabi-
 NAND_CHIP_COUNT ?= 1
+# CPU 168 MHz(PCLK2 84): NAND_SPI_BR 1 → SPI 21 MHz (2 → 10.5, 3 → 5.25, 4 → 2.6).
+# CPU 64 MHz(PCLK2 16): 1 → 4 MHz, 0 → 8 MHz (develop 원래 클럭).
+# 12-08 배선 정리(SPI 데이지 체인, SCK 옆 GND) 뒤 168/21 MHz에서 오류 0. 42 MHz는 실패.
+# 배선이 길거나 가지가 갈라지면 SCK 글리치로 1비트 밀림이 생기니 SOLID_SYSCLK_MHZ=64로 낮춘다.
+SOLID_SYSCLK_MHZ ?= 168
+# 칩당 FTL Block 수 (예약 = 활성). develop 원래 값은 24, 80이면 칩 2개 물리 20 MiB.
+# 바꾸면 체크포인트 형식이 바뀌므로 보드를 포맷해야 한다.
+SOLID_BLOCKS_PER_CHIP ?= 80
+NAND_SPI_BR ?= 1
+NAND_SPI_OSPEED ?= 0
+ifeq ($(SOLID_SYSCLK_MHZ),168)
+NAND_PCLK2_MHZ := 84
+else
+NAND_PCLK2_MHZ := 16
+endif
 LWIP_DIR ?= build/lwip-2.1.3
 LWIP_TAG := STABLE-2_1_3_RELEASE
 LWIP_HEADER := $(LWIP_DIR)/src/include/lwip/init.h
@@ -30,6 +45,8 @@ HEADERS := $(wildcard *.h board/*.h board/lwip/*.h board/lwip/arch/*.h ../common
 HEADERS += $(wildcard $(LWIP_DIR)/src/include/lwip/*.h $(LWIP_DIR)/src/include/lwip/priv/*.h $(LWIP_DIR)/src/include/lwip/prot/*.h $(LWIP_DIR)/src/include/netif/*.h)
 
 CPPFLAGS += $(addprefix -I,$(INCLUDE_DIRS)) -DSOLID_TCP_FIRMWARE -DNAND_CHIP_COUNT=$(NAND_CHIP_COUNT)
+CPPFLAGS += -DSOLID_SYSCLK_MHZ=$(SOLID_SYSCLK_MHZ)u -DNAND_PCLK2_MHZ=$(NAND_PCLK2_MHZ)U -DNAND_SPI_BR=$(NAND_SPI_BR)U -DNAND_SPI_OSPEED=$(NAND_SPI_OSPEED)U
+CPPFLAGS += -DFTL_ACTIVE_BLOCKS_PER_CHIP=$(SOLID_BLOCKS_PER_CHIP)U -DFTL_RESERVED_BLOCKS_PER_CHIP=$(SOLID_BLOCKS_PER_CHIP)U
 ARCH_FLAGS := -mcpu=cortex-m4 -mthumb -mfloat-abi=soft
 CFLAGS += -std=gnu11 -Og -g3 -Wall -Wextra -ffreestanding -ffunction-sections -fdata-sections
 CFLAGS += -Wa,--noexecstack

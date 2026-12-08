@@ -49,10 +49,17 @@ static struct {
     u16_t received;
     u16_t reply_size;
     u16_t reply_sent;
-    uint8_t request[TCP_WRITE_REQUEST_SIZE];
-    uint8_t reply[TCP_READ_RESPONSE_SIZE];
+    /* 한 연결은 요청을 다 받은 뒤에만 응답을 만든다. prepare_reply()가 헤더를
+     * 지역 변수로 읽은 다음 응답을 쓰므로 두 버퍼를 겹쳐 RAM을 아낀다. */
+    union {
+        uint8_t request[TCP_WRITE_REQUEST_SIZE];
+        uint8_t reply[TCP_READ_RESPONSE_SIZE];
+    };
     uint8_t page[SSD_LBA_SIZE];
 } session;
+
+_Static_assert(TCP_WRITE_REQUEST_SIZE <= UINT16_MAX && TCP_READ_RESPONSE_SIZE <= UINT16_MAX,
+               "session sizes are u16_t");
 
 static SSD_Status store_read_block(void *context, uint32_t index, const uint8_t *page)
 {
