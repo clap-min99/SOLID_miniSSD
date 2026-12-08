@@ -32,6 +32,18 @@ Jetson Linux                 STM32                         SPI NAND Flash
 
 NAND 드라이버와 FTL을 구현하고, GC 및 Linux 드라이버를 연동한 뒤 통합 테스트와 성능 검증을 진행할 예정입니다. 빌드 및 실행 방법은 구현이 진행되면서 추가합니다.
 
+## 빠른 실행 (데모)
+
+자세한 내용은 [docs/demo.md](docs/demo.md)에 있습니다.
+
+| 할 일 | 어디서 | 명령 |
+|---|---|---|
+| 켜기 | Jetson | `./solid.sh up` (보드를 포맷했으면 `./solid.sh up new`) |
+| GUI | PC | `tools\gui.cmd` 더블클릭 (`firmware/nand/watch_demo.py`) |
+| 시연 | Jetson | `./solid.sh test` (8 MiB 쓰기 → 읽기 → md5) |
+| DOOM을 SSD에서 | Jetson 데스크톱 터미널 | `./solid.sh doom` |
+| 끄기 (USB 뽑기 전 필수) | Jetson | `./solid.sh down` |
+
 ## 디렉터리 구조
 
 ```text

@@ -14,7 +14,25 @@ import tkinter as tk
 from tkinter import ttk
 
 HERE = pathlib.Path(__file__).resolve().parent
-BLOCKS, PAGES, PPN_STRIDE, LPN_COUNT = 24, 64, 4096, 8192
+def _ftl_geometry():
+    """보드 빌드의 칩당 Block 수: Makefile.tcp의 SOLID_BLOCKS_PER_CHIP, 없으면 address_mapper.h 기본값."""
+    try:
+        mk = (pathlib.Path(__file__).resolve().parent / 'board' / 'Makefile.tcp').read_text(encoding='utf-8')
+        n = int(re.search(r'^SOLID_BLOCKS_PER_CHIP\s*\?=\s*(\d+)', mk, re.M)[1])
+        return n, n * 64
+    except (OSError, TypeError, ValueError):
+        pass
+    try:
+        text = (pathlib.Path(__file__).resolve().parents[1] / 'ftl' / 'address_mapper.h').read_text(encoding='utf-8')
+        active = int(re.search(r'FTL_ACTIVE_BLOCKS_PER_CHIP\s+(\d+)', text)[1])
+        reserved = int(re.search(r'FTL_RESERVED_BLOCKS_PER_CHIP\s+(\d+)', text)[1])
+        return active, reserved * 64
+    except (OSError, TypeError, ValueError):
+        return 24, 4096
+
+
+PAGES, LPN_COUNT = 64, 8192
+BLOCKS, PPN_STRIDE = _ftl_geometry()
 RING, RECORD = 128, 32
 NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 COLORS = {'empty': '#303948', 'valid': '#39b879', 'invalid': '#df7373', 'bad': '#764954'}
@@ -295,7 +313,7 @@ class Viewer:
         def section(k):
             off, n = self.offset[k]; return raw[off:off+n]
         def scalar(k): return int.from_bytes(section(k), 'little')
-        if scalar('ready') != 1 or scalar('active_chips') != 2 or scalar('block_count') != 48:
+        if scalar('ready') != 1 or scalar('active_chips') != 2 or scalar('block_count') != 2 * BLOCKS:
             self.status.config(text='Waiting for FTL READY / 2-chip firmware (check matching ELF)')
             return
         self.status.config(text='LIVE | 2 NAND chips | SWD snapshot ' + time.strftime('%H:%M:%S'))
@@ -328,7 +346,7 @@ class Viewer:
         children = self.log.get_children()
         if len(children)>500: self.log.delete(*children[:-500])
         if rows: self.log.yview_moveto(1)
-        self.summary.config(text=f'Free blocks {scalar("free_count")}/48 | GC {calls} / reclaimed {reclaimed} / moved {moved} | errors {mf+ef} | TCP commands {count} | missed log entries {self.lost}')
+        self.summary.config(text=f'Free blocks {scalar("free_count")}/{2 * BLOCKS} | GC {calls} / reclaimed {reclaimed} / moved {moved} | errors {mf+ef} | TCP commands {count} | missed log entries {self.lost}')
 
     def select(self, chip, block, page):
         ppn = chip*PPN_STRIDE + block*PAGES + page
